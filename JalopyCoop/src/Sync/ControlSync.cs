@@ -195,6 +195,21 @@ namespace JalopyCoop.Sync
             }
         }
 
+        /// <summary>Host: o tio entrou; manda o que está fora do normal (o resto ele já tem assim).</summary>
+        internal void Resend()
+        {
+            for (int i = 0; i < controls.Count; i++)
+            {
+                var c = controls[i];
+                if (c.comp == null || c.oneShot || c.name == "buzina") continue;
+                int s = SafeGet(c);
+                c.known = s;
+                int idx = i;
+                // vidro, farol... igual ao que o tio já tem: o apply dele não faz nada
+                CoopNet.Instance.SendReliable(Msg.ControlState, w => { w.Write((short)idx); w.Write((byte)s); });
+            }
+        }
+
         // ================= rede -> local =================
 
         private void OnReliableData(Msg type, BinaryReader r)

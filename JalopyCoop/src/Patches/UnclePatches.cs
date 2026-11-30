@@ -66,7 +66,7 @@ namespace JalopyCoop.Patches
 
         [HarmonyPatch(typeof(DoorExitLogicC), "Trigger")]
         [HarmonyPrefix]
-        private static bool DoorExit()
+        private static bool DoorExit(DoorExitLogicC __instance)
         {
             var ds = DriveSync.Instance;
             if (IsClient)
@@ -74,6 +74,7 @@ namespace JalopyCoop.Patches
                 if (UncleSync.ClientSeatedByCoop && ds != null && ds.ClientDriving) ds.ClientLeaveDriver();
                 return false;
             }
+            DriveSync.HostExitStarted(__instance.tweenTime + 1.5f);
             if (ds != null && ds.HostPassenger) ds.OnHostExitByGame();
             return true;
         }

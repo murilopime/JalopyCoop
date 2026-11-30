@@ -49,6 +49,38 @@ namespace JalopyCoop.Sync
             get { var n = CoopNet.Instance; return n != null && n.Connected; }
         }
 
+        // ================= só se dorme uma vez em cada motel =================
+        // O jogo só tira o clique da cama usada. No co-op há outras camas clicáveis (a segunda, ou a principal se a
+        // pessoa dormiu na segunda): dormir de novo avançava o país e o DeleteRoute/startingEnvironment do jogo
+        // apagava a própria cidade com os itens (teste online de 2026-11-28).
+
+        private static readonly System.Collections.Generic.HashSet<int> slept = new System.Collections.Generic.HashSet<int>();
+
+        private static int PlaceKey(BedLogicC bed)
+        {
+            return (bed.motelLogic != null ? bed.motelLogic : bed.gameObject).GetInstanceID();
+        }
+
+        private static bool AlreadySlept(BedLogicC bed)
+        {
+            if (bed == null) return false;
+            if (slept.Contains(PlaceKey(bed))) return true;
+            var m = bed.motelLogic != null ? bed.motelLogic.GetComponent<MotelLogicC>() : null;
+            return m != null && m.hasSlept; // carregou o save já acordando neste motel
+        }
+
+        /// <summary>Depois de dormir: nenhuma cama deste lugar é clicável (o jogo faz isso só na cama usada).</summary>
+        private static void DisableBeds(int key)
+        {
+            foreach (var b in FindObjectsOfType<BedLogicC>())
+            {
+                if (PlaceKey(b) != key) continue;
+                foreach (var c in b.GetComponents<BoxCollider>()) Destroy(c);
+            }
+            foreach (var s in FindObjectsOfType<CoopSecondBed>())
+                if (s.Main != null && PlaceKey(s.Main) == key) Destroy(s.gameObject);
+        }
+
         // ================= deitar / levantar =================
 
         internal IEnumerator LieDown(BedLogicC bed) { return LieDown(bed, false); }
@@ -56,6 +88,7 @@ namespace JalopyCoop.Sync
         internal IEnumerator LieDown(BedLogicC bed, bool second)
         {
             if (LocalLying || Sleeping) yield break;
+            if (AlreadySlept(bed)) { Plugin.Log.LogInfo("Motel: já dormimos aqui; a cama não funciona mais."); yield break; }
             var twin = second ? TwinOf(bed) : null;
             if (second && twin == null) yield break;
             LocalLying = true;
@@ -101,7 +134,11 @@ namespace JalopyCoop.Sync
 
         private static readonly System.Collections.Generic.Dictionary<BedLogicC, Transform> twins = new System.Collections.Generic.Dictionary<BedLogicC, Transform>();
 
-        /// <summary>A outra cama do quarto: objeto com o mesmo modelo (malha) da cama principal, a até 8 m.</summary>
+        /// <summary>
+        /// A outra cama do MESMO quarto: a cama sem dono mais perto do ponto onde o tio fica naquele quarto
+        /// (MotelLogicC.roomNodes, mesma ordem do roomBeds; fica a uns 3,5 m da cama do tio). Pela distância até a cama
+        /// principal não dá: a cama do quarto vizinho (5,7 m, do outro lado da parede) é mais perto que a do próprio (8 a 16 m).
+        /// </summary>
         internal static Transform TwinOf(BedLogicC bed)
         {
             if (bed == null) return null;
@@ -112,16 +149,19 @@ namespace JalopyCoop.Sync
             var names = new System.Collections.Generic.HashSet<string>();
             if (mf != null && mf.sharedMesh != null) names.Add(mf.sharedMesh.name);
             if (bed.messyBed != null) names.Add(bed.messyBed.name);
-            float bd = 64f;
-            foreach (var f in FindObjectsOfType<MeshFilter>())
+            float bd = 36f;
+            var motel = bed.motelLogic != null ? bed.motelLogic.GetComponent<MotelLogicC>() : null;
+            int room = motel != null && motel.roomBeds != null ? Array.IndexOf(motel.roomBeds, bed.gameObject) : -1;
+            Transform node = room >= 0 && motel.roomNodes != null && room < motel.roomNodes.Length ? motel.roomNodes[room] : null;
+            if (node != null) foreach (var f in FindObjectsOfType<MeshFilter>())
             {
                 if (f.gameObject == bed.gameObject || f.sharedMesh == null || !names.Contains(f.sharedMesh.name)) continue;
                 if (f.GetComponent<BedLogicC>() != null) continue; // cama de jogador de outro quarto
-                float d = (f.transform.position - bed.transform.position).sqrMagnitude;
+                float d = (f.transform.position - node.position).sqrMagnitude;
                 if (d < bd) { bd = d; t = f.transform; }
             }
             if (!twins.ContainsKey(bed))
-                Plugin.Log.LogInfo("Motel: segunda cama de " + bed.name + " = " + (t != null ? t.name + " a " + Mathf.Sqrt(bd).ToString("0.0") + " m" : "nenhuma") + ".");
+                Plugin.Log.LogInfo("Motel: segunda cama do quarto " + room + " = " + (t != null ? t.name + " a " + (t.position - bed.transform.position).magnitude.ToString("0.0") + " m" : "nenhuma") + ".");
             twins[bed] = t;
             return t;
         }
@@ -160,6 +200,7 @@ namespace JalopyCoop.Sync
             {
                 if (twinDone.Contains(bed)) continue;
                 twinDone.Add(bed);
+                if (AlreadySlept(bed)) continue;
                 if (bed.path == null || bed.path.Length < 2 || bed.path[1] == null) continue;
                 var twin = TwinOf(bed);
                 if (twin == null || twin.Find("JalopyCoop_SecondBed") != null) continue;
@@ -262,21 +303,25 @@ namespace JalopyCoop.Sync
             var bed = localBed;
             if (bed == null) { Plugin.Log.LogWarning("Motel: sem cama para dormir."); return; }
             Sleeping = true;
+            int key = PlaceKey(bed);
+            slept.Add(key);
+            localBed = null; // um "dormir" atrasado não reusa esta cama
             LocalLying = false; RemoteLying = false; RemoteBed = null;
             try { MainMenuC.Global.ReticuleToggle(); } catch { } // o Trigger original liga/desliga a mira de novo
             MainMenuC.Global.EnableLookAndWalk(); // o original desliga de novo logo no começo
             AllowOriginal = true;
             try { bed.StartCoroutine("Trigger"); }
             finally { AllowOriginal = false; }
-            StartCoroutine(SleepDone());
+            StartCoroutine(SleepDone(key));
         }
 
-        private IEnumerator SleepDone()
+        private IEnumerator SleepDone(int key)
         {
             // a passagem de dia do jogo dura uns 17 s (olhos fechados, dia novo, acordar)
             yield return new WaitForSeconds(20f);
             Sleeping = false;
             Plugin.Log.LogInfo("Motel: dia novo.");
+            DisableBeds(key);
             try { InteractSync.OpenUncleBriefcaseForMorning(); }
             catch (Exception e) { Plugin.Log.LogError("Carta: " + e); }
         }
@@ -311,6 +356,61 @@ namespace JalopyCoop.Sync
             var give = AccessTools.Method(typeof(MotelLogicC), "GiveRoomKey");
             if (give != null) motel.StartCoroutine((IEnumerator)give.Invoke(motel, null));
             Plugin.Log.LogInfo("Motel: o outro jogador pagou o quarto " + motel.roomNumber + ".");
+        }
+
+        /// <summary>Tio entrando: quarto que o host já pagou. Devolve true se a chave vai nascer aqui.</summary>
+        internal static bool ApplyJoin(Vector3 pos, int room, bool key)
+        {
+            MotelLogicC motel = null; float bd = 25f;
+            foreach (var m in FindObjectsOfType<MotelLogicC>())
+            {
+                float d = (m.transform.position - pos).sqrMagnitude;
+                if (d < bd) { bd = d; motel = m; }
+            }
+            if (motel == null) { Plugin.Log.LogWarning("Motel: quarto pago no host sem motel aqui."); return false; }
+            if (motel.hasPaid) return false;
+            if (motel.roomNumber != room) { Plugin.Log.LogWarning("Motel: quarto diferente do host (meu " + motel.roomNumber + ", host " + room + "): copiando."); motel.roomNumber = room; }
+            if (key) { ApplyPaid(pos); return true; }
+            // a chave já foi usada na porta: só marca pago (a porta destrancada vem no JoinState)
+            motel.hasPaid = true;
+            var col = motel.GetComponent<BoxCollider>();
+            if (col != null) col.enabled = false;
+            return false;
+        }
+
+        // ---------- tio entrando: portas que já deram dinheiro ----------
+
+        internal static void WriteDoorCash(BinaryWriter w)
+        {
+            var given = new System.Collections.Generic.List<DoorKnockingC>();
+            foreach (var d in FindObjectsOfType<DoorKnockingC>())
+                if (Traverse.Create(d).Field("hasGivenMoney").GetValue<bool>()) given.Add(d);
+            var notes = FindObjectsOfType<LooseCashC>();
+            w.Write(given.Count);
+            foreach (var d in given)
+            {
+                bool note = false; // a nota ainda está no chão?
+                foreach (var n in notes) if ((n.transform.position - d.transform.position).sqrMagnitude < 16f) note = true;
+                NetIO.Put(w, d.transform.position); w.Write(note);
+            }
+        }
+
+        internal static void ReadDoorCash(BinaryReader r)
+        {
+            int n = r.ReadInt32();
+            if (n == 0) return;
+            var doors = FindObjectsOfType<DoorKnockingC>();
+            for (int i = 0; i < n; i++)
+            {
+                var pos = NetIO.GetVector3(r); bool note = r.ReadBoolean();
+                try
+                {
+                    if (note) { ApplyDoorCash(pos); continue; }
+                    foreach (var d in doors)
+                        if (d != null && (d.transform.position - pos).sqrMagnitude < 1f) Traverse.Create(d).Field("hasGivenMoney").SetValue(true);
+                }
+                catch (Exception e) { Plugin.Log.LogWarning("Motel: dinheiro da porta: " + e.Message); }
+            }
         }
 
         // ================= bater na porta (dinheiro por baixo da porta) =================
@@ -388,6 +488,7 @@ namespace JalopyCoop.Sync
             if (m == null) return "Nenhum motel aqui.";
             m.hasPaid = false;
             m.hasSlept = false;
+            slept.Clear();
             var col = m.GetComponent<BoxCollider>();
             if (col != null) col.enabled = true;
             var key = Traverse.Create(m).Field("spawnedRoomKey").GetValue<GameObject>();
@@ -525,7 +626,11 @@ namespace JalopyCoop.Sync
     {
         private static bool Prefix(BedLogicC __instance, ref IEnumerator __result)
         {
-            if (MotelSync.AllowOriginal || !MotelSync.CoopActive || MotelSync.Instance == null) return true;
+            if (MotelSync.AllowOriginal || !MotelSync.CoopActive || MotelSync.Instance == null)
+            {
+                if (!Traverse.Create(__instance).Field("block").GetValue<bool>()) JoinSync.DayStarted(); // ninguém entra até salvar
+                return true;
+            }
             __result = MotelSync.Instance.LieDown(__instance);
             return false;
         }

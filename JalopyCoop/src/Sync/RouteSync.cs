@@ -58,6 +58,7 @@ namespace JalopyCoop.Sync
             var rg = RouteGeneratorC.Global;
             // rota apagada ao chegar/dormir (RouteGeneratorC.DeleteRoute zera routeGenerated e a lista de trechos)
             // (o laço do DeleteRoute não esvazia a lista inteira, então só o routeGenerated vale)
+            if (rg != null && !rg.routeGenerated) Snapshot = null;
             if (routeStarted && rg != null && !rg.routeGenerated) { routeStarted = false; Plugin.Log.LogInfo("Rota: viagem nova, dá para escolher a rota de novo."); }
         }
 
@@ -107,6 +108,23 @@ namespace JalopyCoop.Sync
         }
 
         // ================= host escolhe =================
+
+        /// <summary>A rota desta viagem, como foi criada (para o tio que entrar depois).</summary>
+        internal class RouteSnapshot { public RouteGeneratorC owner; public byte[] plan; public int number, distance, level; public bool home; }
+        internal static RouteSnapshot Snapshot;
+
+        /// <summary>Guarda a rota criada, mesmo sem ninguém conectado. O plano tem que ser o de agora: na fronteira ele muda.</summary>
+        internal static void Remember(MapRelayC relay)
+        {
+            var rg = RouteGeneratorC.Global;
+            if (rg == null) return;
+            Snapshot = new RouteSnapshot
+            {
+                owner = rg, plan = RoutePlanSync.CaptureBytes(rg), number = relay.routeNumber, distance = relay.distance,
+                level = rg.routeLevel, home = rg.drivingTowardsHome
+            };
+            if (Instance != null) Instance.routeStarted = true;
+        }
 
         internal void OnHostSpawnRoute(MapRelayC relay)
         {
@@ -177,11 +195,21 @@ namespace JalopyCoop.Sync
                 return;
             }
             if (type != Msg.RouteChosen) return;
+            if (CoopNet.Instance.Mode == CoopMode.Client && !JoinSync.WorldReady) { JoinSync.DeferRoute(); return; } // ainda entrando
             int number = r.ReadInt32(), distance = r.ReadInt32();
             bool home = r.ReadBoolean();
             int level = r.ReadInt32();
             if (CoopNet.Instance.Mode != CoopMode.Client) return;
             try
+            {
+                CreateRoute(number, distance, home, level);
+            }
+            catch (Exception e) { Plugin.Log.LogError("RouteSync: " + e); }
+        }
+
+        /// <summary>Tio: cria a rota do host (na hora da escolha, ou ao entrar com ela já criada).</summary>
+        internal void CreateRoute(int number, int distance, bool home, int level)
+        {
             {
                 var rg = RouteGeneratorC.Global;
                 if (rg == null) { Plugin.Log.LogWarning("Rota: sem RouteGeneratorC no tio."); return; }
@@ -212,7 +240,6 @@ namespace JalopyCoop.Sync
                 Plugin.Log.LogInfo("Rota: criei a rota " + number + " escolhida pelo host (" + distance + " trechos).");
                 fingerprintAt = Time.realtimeSinceStartup + 12f;
             }
-            catch (Exception e) { Plugin.Log.LogError("RouteSync: " + e); }
         }
 
         // ================= impressões digitais (conferir nos dois logs) =================
@@ -293,6 +320,8 @@ namespace JalopyCoop.Sync
                 if (!RouteSync.ApplyingRemote) RouteSync.Instance.ClientRequest(__instance);
                 return;
             }
+            try { RouteSync.Remember(__instance); }
+            catch (Exception e) { Plugin.Log.LogError("Rota: registro: " + e); }
             RouteSync.Instance.OnHostSpawnRoute(__instance);
         }
     }

@@ -141,7 +141,22 @@ namespace JalopyCoop.Sync
         /// <summary>Cópia sem os scripts do jogo, espelhada no eixo X do carro.</summary>
         private static GameObject MirrorClone(GameObject original, Transform car, string name, bool flipScale)
         {
-            var go = (GameObject)Instantiate(original, original.transform.parent);
+            // Sentado, o jogador é FILHO do banco (SeatLogicC): a cópia levava junto o jogador, a câmera e o MainMenuC, e
+            // apagar o MainMenuC da cópia zerava o MainMenuC.Global (teclado e cliques mortos) e gravava o save.
+            var player = GameRefs.Player;
+            var pt = player != null && player.transform.IsChildOf(original.transform) ? player.transform : null;
+            Transform pParent = null; Vector3 pPos = Vector3.zero, pScale = Vector3.one; Quaternion pRot = Quaternion.identity;
+            if (pt != null)
+            {
+                pParent = pt.parent; pPos = pt.localPosition; pRot = pt.localRotation; pScale = pt.localScale;
+                pt.SetParent(null, true);
+            }
+            GameObject go;
+            try { go = (GameObject)Instantiate(original, original.transform.parent); }
+            finally
+            {
+                if (pt != null) { pt.SetParent(pParent, false); pt.localPosition = pPos; pt.localRotation = pRot; pt.localScale = pScale; }
+            }
             go.name = name;
             foreach (var mb in go.GetComponentsInChildren<MonoBehaviour>(true)) DestroyImmediate(mb);
             foreach (var a in go.GetComponentsInChildren<AudioSource>(true)) DestroyImmediate(a);

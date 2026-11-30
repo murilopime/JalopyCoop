@@ -16,7 +16,7 @@ namespace JalopyCoop
     {
         public const string Guid = "jalopycoop";
         public const string Name = "Jalopy Co-op";
-        public const string Version = "0.1.2";
+        public const string Version = "0.1.3";
 
         internal static ManualLogSource Log;
         /// <summary>
@@ -60,6 +60,7 @@ namespace JalopyCoop
             go.AddComponent<PartSync>();
             go.AddComponent<ControlSync>();
             go.AddComponent<RadioSync>();
+            go.AddComponent<JoinSync>();
             go.AddComponent<RouteSync>();
             go.AddComponent<TimeSync>();
             go.AddComponent<ShopSync>();

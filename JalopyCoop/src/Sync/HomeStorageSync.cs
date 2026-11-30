@@ -42,6 +42,14 @@ namespace JalopyCoop.Sync
         {
             if (type != Msg.HomeStorage) return;
             int total = r.ReadInt32();
+            BuildUpTo(total);
+        }
+
+        /// <summary>Monta as prateleiras que faltam aqui até o total do outro jogo.</summary>
+        internal static void BuildUpTo(int total)
+        {
+            if (HomeStorageClipboardC.Global != null && HomeStorageClipboardC.Global.storageInventory.Count >= total) return;
+            if (total <= 0) return;
             try
             {
                 var hs = HomeStorageClipboardC.Global;

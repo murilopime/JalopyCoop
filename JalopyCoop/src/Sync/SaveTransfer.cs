@@ -130,6 +130,8 @@ namespace JalopyCoop.Sync
                 return;
             }
             loggedNotInGame = false;
+            // passando o dia: o save ainda é o de ontem (o tio pede de novo a cada 5 s)
+            if (JoinSync.DayBusy) { Plugin.Log.LogInfo("Save: o tio pediu o save, mas o dia está passando; mando depois de salvar."); return; }
             try
             {
                 byte[] data;

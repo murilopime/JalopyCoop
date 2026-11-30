@@ -53,6 +53,10 @@ namespace JalopyCoop.Sync
                 w.Write(t); w.Write(paused); w.Write(morning);
                 w.Write(chosen); w.Write(w1); w.Write(w2); w.Write(w3); w.Write(rain); // clima (4f)
                 for (int i = 0; i < 4; i++) w.Write(used[i]);
+                // relógio parado: o jogo não redesenha o céu; manda como ele está aqui
+                var env = paused ? c.GetCurrentEnvironmentState() : null;
+                w.Write(env != null);
+                if (env != null) WriteEnv(w, env);
             });
         }
 
@@ -64,6 +68,7 @@ namespace JalopyCoop.Sync
             int chosen = r.ReadInt32(), w1 = r.ReadInt32(), w2 = r.ReadInt32(), w3 = r.ReadInt32(), rain = r.ReadInt32();
             var chances = new int[4];
             for (int i = 0; i < 4; i++) chances[i] = r.ReadInt32();
+            EnvironmentState env = r.ReadBoolean() ? ReadEnv(r) : null;
             HostTime = t; HostRoute = chosen; HostWeather = new[] { w1, w2, w3, rain }; HasHost = true;
             if (CoopNet.Instance.Mode != CoopMode.Client || !GameRefs.InGame) return;
             try
@@ -86,8 +91,57 @@ namespace JalopyCoop.Sync
                 }
             }
             catch (Exception e) { Plugin.Log.LogError("TimeSync: " + e); }
+            try { if (env != null) FixSky(env, t); }
+            catch (Exception e) { Plugin.Log.LogError("TimeSync céu: " + e); }
             try { FixWeather(chosen, w1, w2, w3, rain, chances); }
             catch (Exception e) { Plugin.Log.LogError("TimeSync clima: " + e); }
+        }
+
+        // ================= céu com o relógio parado =================
+        // De manhã o relógio para às 7:30 até escolherem a rota. O tio que entra com ele parado ficava com o céu escuro do
+        // carregamento: o DNC_DayNight.Update sai antes de desenhar quando isPaused (teste de 2026-11-29).
+
+        private static void PutColor(BinaryWriter w, Color c) { w.Write(c.r); w.Write(c.g); w.Write(c.b); w.Write(c.a); }
+        private static Color GetColor(BinaryReader r) { return new Color(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle()); }
+
+        private static void WriteEnv(BinaryWriter w, EnvironmentState e)
+        {
+            w.Write(e.skyboxBlendValue); w.Write(e.fogDensity); w.Write(e.sunIntensity);
+            PutColor(w, e.skyboxTintColor); PutColor(w, e.fogColor); PutColor(w, e.sunColor); PutColor(w, e.sunTintColor);
+            PutColor(w, e.ambientLight); PutColor(w, e.moonTintColor); PutColor(w, e.auxColor1); PutColor(w, e.auxColor2);
+        }
+
+        private static EnvironmentState ReadEnv(BinaryReader r)
+        {
+            var e = new EnvironmentState();
+            e.skyboxBlendValue = r.ReadSingle(); e.fogDensity = r.ReadSingle(); e.sunIntensity = r.ReadSingle();
+            e.skyboxTintColor = GetColor(r); e.fogColor = GetColor(r); e.sunColor = GetColor(r); e.sunTintColor = GetColor(r);
+            e.ambientLight = GetColor(r); e.moonTintColor = GetColor(r); e.auxColor1 = GetColor(r); e.auxColor2 = GetColor(r);
+            return e;
+        }
+
+        private static bool Near(Color a, Color b)
+        {
+            return Mathf.Abs(a.r - b.r) < 0.02f && Mathf.Abs(a.g - b.g) < 0.02f && Mathf.Abs(a.b - b.b) < 0.02f;
+        }
+
+        private static void FixSky(EnvironmentState host, float t)
+        {
+            var c = Clock;
+            if (c == null || !c.isPaused) return;
+            var mine = c.GetCurrentEnvironmentState();
+            if (mine != null && Mathf.Abs(mine.skyboxBlendValue - host.skyboxBlendValue) < 0.02f && Mathf.Abs(mine.sunIntensity - host.sunIntensity) < 0.02f
+                && Mathf.Abs(mine.fogDensity - host.fogDensity) < 0.001f && Near(mine.ambientLight, host.ambientLight) && Near(mine.fogColor, host.fogColor)
+                && Near(mine.sunColor, host.sunColor) && Near(mine.skyboxTintColor, host.skyboxTintColor)) return;
+            // um passo do relógio do jogo na hora certa: gira o sol, e troca dia/noite e as luzes dos postes se precisar
+            c._timeInSeconds = t;
+            c.timeInHours = t / 3600f;
+            c.isPaused = false;
+            try { AccessTools.Method(typeof(DNC_DayNight), "Update").Invoke(c, null); }
+            finally { c.isPaused = true; c._timeInSeconds = t; c.timeInHours = t / 3600f; }
+            Traverse.Create(c).Field("_currentTransition").SetValue(null); // quando o relógio andar, continua a partir deste céu
+            AccessTools.Method(typeof(DNC_DayNight), "ApplyEnvironmentState").Invoke(c, new object[] { host });
+            Plugin.Log.LogInfo("Hora: céu igual ao do host (relógio parado às " + (t / 3600f).ToString("0.00") + " h).");
         }
 
         private float lastWeatherFix = -100f;

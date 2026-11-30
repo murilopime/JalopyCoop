@@ -33,8 +33,20 @@ namespace JalopyCoop.Sync
         private int knownDecal = int.MinValue;
         private Color knownDecalColor;
 
+        internal static CarLookSync Instance;
+
+        /// <summary>Host: o tio entrou; na próxima olhada tudo conta como mudado e vai para ele.</summary>
+        internal void Resend()
+        {
+            if (!Build()) return;
+            for (int i = 0; i < knownColor.Length; i++) knownColor[i] = new Color(-9f, -9f, -9f, -9f);
+            for (int i = 0; i < knownDirt.Length; i++) knownDirt[i] = -9f;
+            knownDecal = int.MinValue;
+        }
+
         private void Start()
         {
+            Instance = this;
             var net = CoopNet.Instance;
             net.OnReliableData += OnReliableData;
             net.OnConnectionChanged += c => builtFor = null;
@@ -217,6 +229,7 @@ namespace JalopyCoop.Sync
                     if (!ok) return;
                     var up = builtFor.GetComponent<ExtraUpgradesC>();
                     var menu = MainMenuC.Global;
+                    if (up != null && up.installedDecalID == id && (id == 0 || !Differs(up.decalColour, col, ColorEps))) { knownDecal = id; knownDecalColor = up.decalColour; return; } // já é este
                     if (up == null || menu == null || menu.decalMatCatalogue == null || id < 0 || id >= menu.decalMatCatalogue.Length) return;
                     up.decalColour = id == 0 ? new Color(0f, 0f, 0f, 0f) : col;
                     up.installedDecalID = id;

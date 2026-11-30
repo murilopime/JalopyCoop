@@ -18,8 +18,25 @@ namespace JalopyCoop.Sync
         private readonly Dictionary<EnvironmentDoorsC, bool> knownLocked = new Dictionary<EnvironmentDoorsC, bool>();
         private readonly Dictionary<EnvironmentDoorsC, float> ignoreUntil = new Dictionary<EnvironmentDoorsC, float>();
 
+        internal static EnvDoorSync Instance;
+
+        /// <summary>Tio entrando: porta como está no host.</summary>
+        internal void ApplyJoin(EnvironmentDoorsC door, bool open, bool locked)
+        {
+            known[door] = open;
+            knownLocked[door] = locked;
+            ignoreUntil[door] = Time.realtimeSinceStartup + 1.6f;
+            if (door.open != open)
+            {
+                door.isLocked = false; // só repete o movimento
+                door.StartCoroutine(door.Trigger());
+            }
+            door.isLocked = locked;
+        }
+
         private void Start()
         {
+            Instance = this;
             var net = CoopNet.Instance;
             net.OnReliableData += OnReliableData;
             net.OnConnectionChanged += c => known.Clear();
@@ -54,7 +71,7 @@ namespace JalopyCoop.Sync
         }
 
         /// <summary>Dobradiça (a maçaneta gira com a porta; a dobradiça não sai do lugar).</summary>
-        private static Vector3 Hinge(EnvironmentDoorsC d)
+        internal static Vector3 Hinge(EnvironmentDoorsC d)
         {
             var t = d.transform.parent != null && d.transform.parent.parent != null ? d.transform.parent.parent : d.transform;
             return t.position;

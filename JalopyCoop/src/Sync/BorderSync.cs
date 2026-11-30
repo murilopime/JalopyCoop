@@ -49,6 +49,8 @@ namespace JalopyCoop.Sync
             net.OnConnectionChanged += c => { sent.Clear(); mirror.Clear(); };
         }
 
+        internal void Resend() { sent.Clear(); }
+
         internal static bool IsClient
         {
             get { var n = CoopNet.Instance; return n != null && n.Connected && n.Mode == CoopMode.Client; }

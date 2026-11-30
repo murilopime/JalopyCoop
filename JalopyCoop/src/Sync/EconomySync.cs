@@ -17,8 +17,12 @@ namespace JalopyCoop.Sync
         private float timer;
         private uint lastSent;
 
+        internal static EconomySync Instance;
+        internal void Resend() { lastSent = 0; timer = 2f; }
+
         private void Start()
         {
+            Instance = this;
             var net = CoopNet.Instance;
             net.OnReliableData += OnReliableData;
             net.OnConnectionChanged += c => lastSent = 0;

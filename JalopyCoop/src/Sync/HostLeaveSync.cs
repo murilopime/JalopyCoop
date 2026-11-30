@@ -101,6 +101,13 @@ namespace JalopyCoop.Sync
             instance.StartCoroutine(instance.LoadMenu());
         }
 
+        /// <summary>Tio: volta ao menu por um motivo do co-op (ex.: o save que ele carregou ficou velho).</summary>
+        internal static void LeaveBecause(string why)
+        {
+            GoToMenu(why);
+            CoopNet.Instance.Stop();
+        }
+
         private IEnumerator LoadMenu()
         {
             Time.timeScale = 1f; // o menu de pausa pode estar aberto

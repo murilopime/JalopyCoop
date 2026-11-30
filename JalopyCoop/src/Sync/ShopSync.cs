@@ -27,11 +27,12 @@ namespace JalopyCoop.Sync
 
         private void Start()
         {
+            Instance = this;
             var net = CoopNet.Instance;
             net.OnReliableData += OnReliableData;
             ShopCounterSync.Init(); // balcão: sacola, visor, pagar, cancelar
             LaikaSync.Init();       // catálogo do Laika: peças compradas nascem nos dois
-            net.OnConnectionChanged += c => { knownMoney = float.NaN; knownPurchased.Clear(); knownGate.Clear(); };
+            net.OnConnectionChanged += c => { knownMoney = float.NaN; unacked.Clear(); ackedSeq = 0; knownPurchased.Clear(); knownGate.Clear(); };
         }
 
         private static WalletC Wallet
@@ -45,6 +46,28 @@ namespace JalopyCoop.Sync
         }
 
         private static float Money(WalletC w) { return w.TotalWealth + w.incomingFunds; }
+
+        // O total do host pode ter saído antes de um gasto do tio chegar lá. Cada gasto do tio vai numerado; o total volta
+        // com o último número que o host já somou, e o tio põe por cima o que o host ainda não viu.
+        private struct Spent { public int seq; public float delta; }
+        private readonly List<Spent> unacked = new List<Spent>(); // tio: mandados que o host ainda não confirmou
+        private int seqOut;   // não zera: número novo nunca repete nesta sessão
+        private int ackedSeq; // host: último gasto do tio já somado
+
+        /// <summary>Manda o que mudou aqui e ainda não foi (antes de mexer na carteira pelo outro, senão se perdia).</summary>
+        private void FlushLocal(WalletC w)
+        {
+            float now = Money(w);
+            if (float.IsNaN(knownMoney)) { knownMoney = now; return; }
+            float delta = now - knownMoney;
+            if (Mathf.Abs(delta) < 0.5f) return;
+            knownMoney = now;
+            int seq = ++seqOut;
+            var net = CoopNet.Instance;
+            if (net.Mode == CoopMode.Client) unacked.Add(new Spent { seq = seq, delta = delta });
+            net.SendReliable(Msg.MoneyDelta, wr => { wr.Write(seq); wr.Write(delta); });
+            Plugin.Log.LogInfo("Dinheiro: " + (delta > 0 ? "+" : "") + delta + " (meu), total " + now);
+        }
 
         private void Update()
         {
@@ -69,15 +92,8 @@ namespace JalopyCoop.Sync
         {
             var w = Wallet;
             if (w == null) return;
+            FlushLocal(w);
             float now = Money(w);
-            if (float.IsNaN(knownMoney)) knownMoney = now;
-            if (Mathf.Abs(now - knownMoney) >= 0.5f)
-            {
-                float delta = now - knownMoney;
-                knownMoney = now;
-                net.SendReliable(Msg.MoneyDelta, wr => wr.Write(delta));
-                Plugin.Log.LogInfo("Dinheiro: " + (delta > 0 ? "+" : "") + delta + " (meu), total " + now);
-            }
             if (net.Mode == CoopMode.Host)
             {
                 fullTimer += Interval;
@@ -85,7 +101,8 @@ namespace JalopyCoop.Sync
                 {
                     fullTimer = 0f;
                     float total = now;
-                    net.SendReliable(Msg.MoneyTotal, wr => wr.Write(total));
+                    int ack = ackedSeq;
+                    net.SendReliable(Msg.MoneyTotal, wr => { wr.Write(total); wr.Write(ack); });
                 }
             }
         }
@@ -136,6 +153,44 @@ namespace JalopyCoop.Sync
                     if (store.unPaidCatalogue.Remove(op.gameObject)) { try { store.GateCheck(); } catch { } }
                 }
             }
+        }
+
+        // ================= tio entrando depois (JoinSync) =================
+
+        internal static ShopSync Instance;
+
+        internal List<int> PurchasedIds()
+        {
+            var ids = new List<int>();
+            var items = ItemSync.Instance;
+            if (items == null) return ids;
+            foreach (var kv in items.AllItems()) if (kv.Value != null && kv.Value.isPurchased) ids.Add(kv.Key);
+            return ids;
+        }
+
+        /// <summary>Tio: pago/não pago como no host (o que foi comprado antes de ele conectar).</summary>
+        internal int ApplyPurchasedList(HashSet<int> ids)
+        {
+            int n = 0;
+            foreach (var kv in ItemSync.Instance.AllItems())
+            {
+                bool want = ids.Contains(kv.Key);
+                if (kv.Value == null || kv.Value.isPurchased == want) continue;
+                ApplyPurchased(kv.Value, kv.Key, want);
+                n++;
+            }
+            return n;
+        }
+
+        internal void ApplyGateState(Vector3 pos, bool closed)
+        {
+            foreach (var s in Stores())
+                if ((s.transform.position - pos).sqrMagnitude < 4f)
+                {
+                    knownGate[s] = closed;
+                    if (s.gateClosed != closed) ApplyGate(pos, closed);
+                    return;
+                }
         }
 
         // ================= portões =================
@@ -198,16 +253,25 @@ namespace JalopyCoop.Sync
                 {
                     case Msg.MoneyDelta:
                     {
+                        int seq = r.ReadInt32();
                         float delta = r.ReadSingle();
+                        ackedSeq = seq;
                         var w = Wallet;
                         if (w == null) return;
+                        FlushLocal(w);
                         ApplyMoney(Money(w) + delta, "o outro jogador " + (delta > 0 ? "ganhou " : "gastou ") + Mathf.Abs(delta));
                         break;
                     }
                     case Msg.MoneyTotal:
                     {
                         float total = r.ReadSingle();
-                        if (CoopNet.Instance.Mode == CoopMode.Client) ApplyMoney(total, "corrigido pelo host");
+                        int ack = r.ReadInt32();
+                        var w = Wallet;
+                        if (CoopNet.Instance.Mode != CoopMode.Client || w == null || ItemSync.Instance == null || !ItemSync.Instance.Ready) break; // ainda carregando
+                        FlushLocal(w);
+                        unacked.RemoveAll(s => s.seq <= ack);
+                        foreach (var s in unacked) total += s.delta;
+                        ApplyMoney(total, "corrigido pelo host");
                         break;
                     }
                     case Msg.ItemPurchased:

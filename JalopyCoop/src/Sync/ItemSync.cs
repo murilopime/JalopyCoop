@@ -81,7 +81,7 @@ namespace JalopyCoop.Sync
             inGameFor += Time.unscaledDeltaTime;
 
             // Espera o save terminar de carregar: o jogo recria peças do motor logo depois de entrar.
-            if (net.Mode == CoopMode.Client && !ready && inGameFor > 4f)
+            if (net.Mode == CoopMode.Client && !ready && inGameFor > 4f && JoinSync.WorldReady)
             {
                 helloTimer -= Time.unscaledDeltaTime;
                 if (helloTimer <= 0f)
@@ -134,6 +134,18 @@ namespace JalopyCoop.Sync
             return list;
         }
 
+        /// <summary>
+        /// Nome para casar ids: o que o Start do ObjectPickupC vai pôr. A roda com o parafuso apertado nasce desligada e ainda
+        /// tem o nome do prefab ("Road_Tyre_1(Clone)"); ao soltar o parafuso o Start roda e ela vira "Wheel".
+        /// </summary>
+        private static string NameOf(Component c)
+        {
+            var op = c as ObjectPickupC;
+            if (op == null) return c.name;
+            if (op.isEngineComponent || !string.IsNullOrEmpty(op.engineString)) return op.engineString ?? "";
+            return op.name.Replace("(Clone)", "").Trim();
+        }
+
         /// <summary>Posição para casar ids: no espaço do carro se o objeto está no carro, senão no mundo.</summary>
         private static void KeyPos(Transform t, out bool carSpace, out Vector3 pos)
         {
@@ -159,7 +171,7 @@ namespace JalopyCoop.Sync
             var itemEntries = new List<Entry>();
             foreach (var op in fresh)
             {
-                var e = new Entry { id = next++, name = op.name };
+                var e = new Entry { id = next++, name = NameOf(op) };
                 KeyPos(op.transform, out e.carSpace, out e.pos);
                 items[e.id] = op; itemIds[op] = e.id; entries[e.id] = e;
                 itemEntries.Add(e);
@@ -179,7 +191,7 @@ namespace JalopyCoop.Sync
         private static void WriteEntryList(BinaryWriter w, List<Entry> list)
         {
             w.Write(list.Count);
-            foreach (var e in list) { w.Write(e.id); w.Write(e.name); w.Write(e.carSpace); NetIO.Put(w, e.pos); }
+            foreach (var e in list) { w.Write(e.id); w.Write(e.name); w.Write(e.carSpace); NetIO.Put(w, e.pos); w.Write(-1); }
         }
 
         /// <summary>TIO: itens novos do host. Casa agora o que já existe aqui; o resto casa quando for usado (GetItem).</summary>
@@ -201,7 +213,7 @@ namespace JalopyCoop.Sync
         private void CheckGone()
         {
             // logo depois de casar a lista o jogo ainda recria peças (save carregando): isso não é "item vendido"
-            if (inGameFor < 15f) return;
+            if (inGameFor < 15f || Time.realtimeSinceStartup - readyAt < 15f) return;
             List<int> dead = null;
             foreach (var kv in items)
             {
@@ -244,7 +256,7 @@ namespace JalopyCoop.Sync
             for (int i = 0; i < localItems.Count; i++)
             {
                 items[i] = localItems[i]; itemIds[localItems[i]] = i;
-                var e = new Entry { id = i, name = localItems[i].name };
+                var e = new Entry { id = i, name = NameOf(localItems[i]) };
                 KeyPos(localItems[i].transform, out e.carSpace, out e.pos);
                 entries[i] = e;
             }
@@ -267,13 +279,15 @@ namespace JalopyCoop.Sync
                 bool carSpace; Vector3 pos;
                 KeyPos(list[i].transform, out carSpace, out pos);
                 w.Write(i);
-                w.Write(list[i].name);
+                w.Write(NameOf(list[i]));
                 w.Write(carSpace);
                 NetIO.Put(w, pos);
+                var op = list[i] as ObjectPickupC;
+                w.Write(op != null && op.gameObject.activeInHierarchy ? op.objectID : -1); // -1: o tio não cria se faltar
             }
         }
 
-        private struct Entry { public int id; public string name; public bool carSpace; public Vector3 pos; }
+        private struct Entry { public int id; public string name; public bool carSpace; public Vector3 pos; public int objectId; }
 
         private static List<Entry> ReadEntries(BinaryReader r)
         {
@@ -286,6 +300,7 @@ namespace JalopyCoop.Sync
                 e.name = r.ReadString();
                 e.carSpace = r.ReadBoolean();
                 e.pos = NetIO.GetVector3(r);
+                e.objectId = r.ReadInt32();
                 list.Add(e);
             }
             return list;
@@ -299,9 +314,114 @@ namespace JalopyCoop.Sync
             foreach (var e in hostItems) entries[e.id] = e;
             int okItems = Match(hostItems, SceneObjects<ObjectPickupC>(), items, itemIds, true);
             int okDrops = Match(hostDrops, SceneObjects<HoldingLogicC>(), drops, dropIds);
+            RemoveExtras(hostItems.Count);
+            var created = CreateMissing(hostItems);
             ready = true;
+            readyAt = Time.realtimeSinceStartup;
             Plugin.Log.LogInfo("Itens: casados " + okItems + "/" + hostItems.Count + " itens e " + okDrops + "/" + hostDrops.Count + " encaixes.");
-            AskDifferent(hostItems);
+            AskDifferent(hostItems, created);
+            CoopNet.Instance.SendReliable(Msg.JoinReady); // agora o resto do que o host já fez (JoinSync)
+        }
+
+        private float readyAt;
+
+        /// <summary>
+        /// TIO: itens soltos ou guardados que o host não tem mais (vendidos, gastos antes de o tio conectar). Peça encaixada,
+        /// coisa escondida e o que está na mão ficam como estão. Se sobrar demais, o mundo é outro: não mexe.
+        /// </summary>
+        private void RemoveExtras(int hostCount)
+        {
+            var cam = GameRefs.Cam;
+            var drag = cam != null ? cam.GetComponent<DragRigidbodyC>() : null;
+            var extra = new List<ObjectPickupC>();
+            foreach (var op in SceneObjects<ObjectPickupC>())
+            {
+                if (itemIds.ContainsKey(op) || !op.gameObject.activeInHierarchy) continue;
+                if (op.placedAt != null || op.isInEngine || op.connectedTo != null) continue;
+                if (op.transform.parent != null && op.transform.parent.GetComponent<HoldingLogicC>() != null) continue;
+                if (drag != null && (drag.isHolding1 == op.gameObject || drag.isHolding2 == op.gameObject || drag.isHolding3 == op.gameObject)) continue;
+                if (HasMatchedChild(op)) continue; // levaria junto um item que o host tem
+                extra.Add(op);
+            }
+            if (extra.Count == 0) return;
+            var names = new List<string>();
+            foreach (var op in extra) if (names.Count < 12) names.Add(op.name);
+            if (extra.Count > 10 + hostCount / 4)
+            {
+                Plugin.Log.LogWarning("Itens: " + extra.Count + " itens aqui que o host não tem (demais: o mundo parece outro, não mexi): " + string.Join(", ", names.ToArray()));
+                return;
+            }
+            foreach (var op in extra)
+            {
+                if (op == null) continue;
+                if (op.inventoryPlacedAt != null) ReleaseFromPlacement(op);
+                Destroy(op.gameObject);
+            }
+            Plugin.Log.LogInfo("Itens: tirei " + extra.Count + " que o host não tem mais: " + string.Join(", ", names.ToArray()));
+        }
+
+        private bool HasMatchedChild(ObjectPickupC op)
+        {
+            foreach (var c in op.GetComponentsInChildren<ObjectPickupC>(true)) if (c != op && itemIds.ContainsKey(c)) return true;
+            return false;
+        }
+
+        /// <summary>TIO: cria os itens que o host tem e aqui não existem (ex.: peças compradas antes de o tio conectar).</summary>
+        private HashSet<int> CreateMissing(List<Entry> hostItems)
+        {
+            var done = new HashSet<int>();
+            var missing = new List<Entry>();
+            foreach (var e in hostItems)
+            {
+                ObjectPickupC cur;
+                if (e.objectId < 0 || (items.TryGetValue(e.id, out cur) && cur != null)) continue;
+                missing.Add(e);
+            }
+            if (missing.Count == 0) return done;
+            if (missing.Count > 10 + hostItems.Count / 4) { Plugin.Log.LogWarning("Itens: faltam " + missing.Count + " itens do host aqui (demais: não criei)."); return done; }
+            var prefabs = new List<ObjectPickupC>();
+            foreach (var p in Resources.FindObjectsOfTypeAll<ObjectPickupC>())
+                if (p != null && p.transform.parent == null && !p.gameObject.scene.IsValid()) prefabs.Add(p);
+            var fail = new List<string>();
+            // primeiro os que trazem outro item dentro (o macaco traz a chave de roda): o de dentro não pode ser criado de novo
+            var todo = new List<KeyValuePair<Entry, ObjectPickupC>>();
+            foreach (var e in missing)
+            {
+                ObjectPickupC prefab = null;
+                foreach (var p in prefabs)
+                    if (p.objectID == e.objectId && NameOf(p) == e.name) { prefab = p; break; }
+                var kv = new KeyValuePair<Entry, ObjectPickupC>(e, prefab);
+                if (prefab != null && prefab.GetComponentsInChildren<ObjectPickupC>(true).Length > 1) todo.Insert(0, kv); else todo.Add(kv);
+            }
+            foreach (var kv in todo)
+            {
+                var e = kv.Key; var prefab = kv.Value;
+                if (done.Contains(e.id)) continue;
+                var car = Car;
+                if (prefab == null || (e.carSpace && car == null)) { fail.Add(e.name); continue; }
+                var go = Instantiate(prefab.gameObject, e.carSpace ? car.TransformPoint(e.pos) : e.pos, Quaternion.identity);
+                var op = go.GetComponent<ObjectPickupC>();
+                go.name = e.name;
+                op.isPurchased = true; // sem isto o Start do jogo procura a loja nos pais e dá erro
+                var rb = go.GetComponent<Rigidbody>();
+                if (rb != null) rb.isKinematic = true;
+                items[e.id] = op; itemIds[op] = e.id;
+                done.Add(e.id);
+                foreach (var inner in go.GetComponentsInChildren<ObjectPickupC>(true))
+                {
+                    if (inner == op) continue;
+                    inner.isPurchased = true;
+                    foreach (var other in missing)
+                    {
+                        if (done.Contains(other.id) || other.name != NameOf(inner)) continue;
+                        items[other.id] = inner; itemIds[inner] = other.id;
+                        done.Add(other.id);
+                        break;
+                    }
+                }
+            }
+            Plugin.Log.LogInfo("Itens: criei " + done.Count + " que faltavam aqui" + (fail.Count > 0 ? "; sem modelo: " + string.Join(", ", fail.ToArray()) : "") + ".");
+            return done;
         }
 
         /// <summary>
@@ -309,7 +429,7 @@ namespace JalopyCoop.Sync
         /// depois disso está em outro lugar aqui; pede ao host como ele está agora (o host manda pegar + soltar/encaixar/
         /// guardar, as mensagens de sempre).
         /// </summary>
-        private void AskDifferent(List<Entry> hostItems)
+        private void AskDifferent(List<Entry> hostItems, HashSet<int> created)
         {
             var ids = new List<int>();
             foreach (var e in hostItems)
@@ -318,7 +438,7 @@ namespace JalopyCoop.Sync
                 if (!items.TryGetValue(e.id, out op) || op == null) continue;
                 bool carSpace; Vector3 pos;
                 KeyPos(op.transform, out carSpace, out pos);
-                if (carSpace != e.carSpace || (pos - e.pos).magnitude > 0.2f) ids.Add(e.id);
+                if (created.Contains(e.id) || carSpace != e.carSpace || (pos - e.pos).magnitude > 0.2f) ids.Add(e.id);
             }
             if (ids.Count == 0) return;
             CoopNet.Instance.SendReliable(Msg.ItemStateAsk, w => { w.Write(ids.Count); foreach (var id in ids) w.Write(id); });
@@ -374,7 +494,8 @@ namespace JalopyCoop.Sync
             foreach (var o in local)
             {
                 List<T> l;
-                if (!byName.TryGetValue(o.name, out l)) { l = new List<T>(); byName[o.name] = l; }
+                var name = NameOf(o);
+                if (!byName.TryGetValue(name, out l)) { l = new List<T>(); byName[name] = l; }
                 l.Add(o);
             }
             var used = new HashSet<T>();
@@ -460,7 +581,7 @@ namespace JalopyCoop.Sync
             foreach (var kv in entries)
             {
                 var e = kv.Value;
-                if (e.name != op.name) continue;
+                if (e.name != NameOf(op)) continue;
                 ObjectPickupC cur;
                 if (items.TryGetValue(e.id, out cur) && cur != null) continue; // id já tem objeto vivo
                 float d = e.carSpace == carSpace ? (e.pos - pos).magnitude : 1f; // já está na mão: espaço pode mudar
@@ -478,7 +599,7 @@ namespace JalopyCoop.Sync
             ObjectPickupC best = null;
             foreach (var c in SceneObjects<ObjectPickupC>())
             {
-                if (c.name != e.name || itemIds.ContainsKey(c)) continue;
+                if (NameOf(c) != e.name || itemIds.ContainsKey(c)) continue;
                 bool carSpace; Vector3 pos;
                 KeyPos(c.transform, out carSpace, out pos);
                 if (carSpace != e.carSpace) continue;
@@ -500,6 +621,8 @@ namespace JalopyCoop.Sync
 
         /// <summary>Todos os itens com id (cópia: pode iterar à vontade).</summary>
         public List<KeyValuePair<int, ObjectPickupC>> AllItems() { return new List<KeyValuePair<int, ObjectPickupC>>(items); }
+
+        public bool HeldByOther(ObjectPickupC op) { return op != null && remote.ContainsKey(op); }
 
         /// <summary>Para de seguir a mão do outro jogador (o jogo assumiu o item: macaco, chave de roda).</summary>
         public void ForgetRemote(ObjectPickupC op, float restoreDelay)
@@ -523,7 +646,10 @@ namespace JalopyCoop.Sync
                 if (kv.Key == null) continue;
                 RestoreColliders(kv.Value);
             }
+            var irons = new List<ObjectPickupC>(remote.Keys);
             remote.Clear();
+            // o outro caiu com a chave de roda na mão: sem isto ela ficava parada no ar (ninguém mais a larga)
+            foreach (var op in irons) if (op != null && GameRefs.InGame) TyreSync.IronToJack(op);
             heldLocal.Clear();
             released.Clear();
             ClearIds();
@@ -640,8 +766,11 @@ namespace JalopyCoop.Sync
         private static bool SlotOf(ObjectPickupC op, out byte where, out string path)
         {
             where = StoreNone; path = "";
-            var slot = op.inventoryPlacedAt;
-            if (slot == null || op.transform.parent != slot || slot.GetComponent<InventoryRelayC>() == null) return false;
+            InventoryLogicC wheelInv;
+            int wheelNo = WheelHolder(op.transform.parent, out wheelInv);
+            // roda: vale o lugar onde ela está (ao carregar o save o jogo marca todas como se fossem do 1º lugar)
+            var slot = wheelNo > 0 ? op.transform.parent : op.inventoryPlacedAt;
+            if (slot == null || op.transform.parent != slot || (wheelNo == 0 && slot.GetComponent<InventoryRelayC>() == null)) return false;
             if (InHomeStorage(op))
             {
                 var hs = HomeStorageClipboardC.Global;
@@ -662,7 +791,7 @@ namespace JalopyCoop.Sync
         }
 
         /// <summary>Caminho nome#n/nome#n (n = qual dos irmãos com o mesmo nome), igual nos dois jogos.</summary>
-        private static string PathFrom(Transform root, Transform t)
+        internal static string PathFrom(Transform root, Transform t)
         {
             var parts = new List<string>();
             while (t != null && t != root)
@@ -682,7 +811,7 @@ namespace JalopyCoop.Sync
             return string.Join("/", parts.ToArray());
         }
 
-        private static Transform FollowPath(Transform root, string path)
+        internal static Transform FollowPath(Transform root, string path)
         {
             var t = root;
             if (string.IsNullOrEmpty(path)) return null;
@@ -723,15 +852,45 @@ namespace JalopyCoop.Sync
             return null;
         }
 
+        /// <summary>Lugar de roda (InventoryLogicC.wheelHolder1..4): devolve 1 a 4, ou 0 se não é um.</summary>
+        private static int WheelHolder(Transform slot, out InventoryLogicC inv)
+        {
+            inv = slot != null && slot.parent != null ? slot.parent.GetComponent<InventoryLogicC>() : null;
+            if (inv == null) return 0;
+            var go = slot.gameObject;
+            return go == inv.wheelHolder1 ? 1 : go == inv.wheelHolder2 ? 2 : go == inv.wheelHolder3 ? 3 : go == inv.wheelHolder4 ? 4 : 0;
+        }
+
+        private static void SetWheelFree(InventoryLogicC inv, int no, bool free)
+        {
+            if (no == 1) inv.wheelHolder1Available = free;
+            else if (no == 2) inv.wheelHolder2Available = free;
+            else if (no == 3) inv.wheelHolder3Available = free;
+            else if (no == 4) inv.wheelHolder4Available = free;
+        }
+
+        /// <summary>Tem outra roda neste lugar? (o jogo pode ter marcado o lugar errado ao carregar o save)</summary>
+        private static bool HasOtherItem(Transform slot, ObjectPickupC op)
+        {
+            for (int i = 0; i < slot.childCount; i++)
+            {
+                var o = slot.GetChild(i).GetComponent<ObjectPickupC>();
+                if (o != null && o != op) return true;
+            }
+            return false;
+        }
+
         private static readonly System.Reflection.MethodInfo ModifyWeight =
             HarmonyLib.AccessTools.Method(typeof(InventoryLogicC), "ModifyWeight");
 
         /// <summary>Guarda como o jogo: no espaço, marcado como ocupado, peso no carro, contagem de espaços.</summary>
         private static bool PlaceInSlot(ObjectPickupC op, Transform slot, Vector3 lp, Quaternion lr)
         {
+            InventoryLogicC wheelInv;
+            int wheelNo = WheelHolder(slot, out wheelInv);
             var relay = slot.GetComponent<InventoryRelayC>();
-            if (relay == null) return false;
-            if (relay.isOccupied) Plugin.Log.LogWarning("Itens: o espaço " + slot.name + " já estava ocupado aqui (guardando " + op.name + " mesmo assim).");
+            if (relay == null && wheelNo == 0) return false;
+            if (wheelNo > 0 ? HasOtherItem(slot, op) : relay.isOccupied) Plugin.Log.LogWarning("Itens: o espaço " + slot.name + " já estava ocupado aqui (guardando " + op.name + " mesmo assim).");
             op.transform.parent = slot;
             op.transform.localPosition = lp;
             op.transform.localRotation = lr;
@@ -741,6 +900,13 @@ namespace JalopyCoop.Sync
             foreach (var t in op.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = def;
             foreach (var c in op.GetComponents<Collider>()) { c.isTrigger = true; c.enabled = true; }
             op.inventoryPlacedAt = slot;
+            if (wheelNo > 0)
+            {
+                SetWheelFree(wheelInv, wheelNo, false);
+                try { if (ModifyWeight != null) ModifyWeight.Invoke(wheelInv, new object[] { op.transform }); }
+                catch (Exception e) { Plugin.Log.LogWarning("Itens: guardar roda aqui: " + e.Message); }
+                return true;
+            }
             if (Array.IndexOf(MultiSlots, relay.name) >= 0) { try { relay.Occupy(); } catch { } }
             else
             {
@@ -1107,7 +1273,29 @@ namespace JalopyCoop.Sync
                 if (mirror != null) mirror.keyHolder = null;
             }
 
-            if (op.inventoryPlacedAt != null)
+            InventoryLogicC wheelInv;
+            int wheelNo = WheelHolder(op.transform.parent, out wheelInv);
+            if (wheelNo > 0)
+            {
+                if (!HasOtherItem(op.transform.parent, op)) SetWheelFree(wheelInv, wheelNo, true);
+                // o jogo marca, ao carregar o save, o 1º lugar para todas as rodas: solta também o marcado, se está vazio
+                InventoryLogicC markedInv;
+                int marked = WheelHolder(op.inventoryPlacedAt, out markedInv);
+                if (marked > 0 && op.inventoryPlacedAt != op.transform.parent && !HasOtherItem(op.inventoryPlacedAt, op)) SetWheelFree(markedInv, marked, true);
+                if (!wheelInv.isHomeInventory && !wheelInv.isCrateInventory)
+                {
+                    var cl = GameRefs.CarLogic;
+                    var perf = cl != null ? cl.GetComponent<CarPerformanceC>() : null;
+                    if (perf != null)
+                    {
+                        perf.carBootWeight -= op.rigidMass;
+                        perf.totalCarWeight -= op.rigidMass;
+                        try { perf.UpdateWeight(); } catch { }
+                    }
+                }
+                op.inventoryPlacedAt = null;
+            }
+            else if (op.inventoryPlacedAt != null)
             {
                 var relay = op.inventoryPlacedAt.GetComponent<InventoryRelayC>();
                 if (relay != null)

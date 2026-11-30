@@ -26,7 +26,9 @@ namespace JalopyCoop.Sync
         private const float OrphanAfter = 6f;
 
         // host
-        private readonly Dictionary<int, SmartAICar> hostCars = new Dictionary<int, SmartAICar>();
+        // guarda também como nasceu: o tio que entrar depois casa pelo lugar de nascimento
+        private class HostCar { public SmartAICar car; public Vector3 pos; public Quaternion rot; public int mesh; }
+        private readonly Dictionary<int, HostCar> hostCars = new Dictionary<int, HostCar>();
         private int nextId = 1;
         private float sendTimer;
 
@@ -46,7 +48,7 @@ namespace JalopyCoop.Sync
         {
             var net = CoopNet.Instance;
             net.OnReliableData += OnReliableData;
-            net.OnConnectionChanged += c => { hostCars.Clear(); remote.Clear(); pending.Clear(); };
+            net.OnConnectionChanged += c => { if (net.Mode == CoopMode.Client) hostCars.Clear(); remote.Clear(); pending.Clear(); };
         }
 
         internal static bool IsClient { get { var n = CoopNet.Instance; return n != null && n.Connected && n.Mode == CoopMode.Client; } }
@@ -56,7 +58,7 @@ namespace JalopyCoop.Sync
         internal string DebugSummary(out int hostAlive, out int matched, out int waiting, out int orphans, out float maxGap)
         {
             hostAlive = 0; matched = 0; waiting = pending.Count; orphans = 0; maxGap = 0f;
-            foreach (var kv in hostCars) if (kv.Value != null) hostAlive++;
+            foreach (var kv in hostCars) if (kv.Value.car != null) hostAlive++;
             foreach (var r in remote.Values)
             {
                 if (r.car == null) continue;
@@ -79,11 +81,20 @@ namespace JalopyCoop.Sync
 
         internal void CarStarted(SmartAICar c)
         {
-            if (IsHost)
+            var n = CoopNet.Instance;
+            if (n != null && n.Mode != CoopMode.Client && !n.Connected)
+            {
+                // ninguém conectado ainda: só registra (e esquece os que já sumiram)
+                var dead = new List<int>();
+                foreach (var kv in hostCars) if (kv.Value.car == null) dead.Add(kv.Key);
+                foreach (var d in dead) hostCars.Remove(d);
+                hostCars[nextId++] = new HostCar { car = c, pos = c.transform.position, rot = c.transform.rotation, mesh = MeshIndex(c) };
+            }
+            else if (IsHost)
             {
                 int id = nextId++;
-                hostCars[id] = c;
                 var pos = c.transform.position; var rot = c.transform.rotation; int mesh = MeshIndex(c);
+                hostCars[id] = new HostCar { car = c, pos = pos, rot = rot, mesh = mesh };
                 CoopNet.Instance.SendReliable(Msg.TrafficSpawn, w => { w.Write(id); NetIO.Put(w, pos); NetIO.Put(w, rot); w.Write(mesh); });
                 Plugin.Log.LogInfo("Trânsito: carro " + id + " nasceu (" + c.name + ", modelo " + mesh + ").");
             }
@@ -93,6 +104,21 @@ namespace JalopyCoop.Sync
                 localCars.Add(new Local { car = c, born = Time.realtimeSinceStartup });
                 TryMatchAll();
             }
+        }
+
+        /// <summary>Host: o tio entrou; manda os carros que já existem (antes da rota, que cria os dele).</summary>
+        internal void SendAll()
+        {
+            int n = 0;
+            foreach (var kv in hostCars)
+            {
+                var h = kv.Value;
+                if (h.car == null) continue;
+                int id = kv.Key;
+                CoopNet.Instance.SendReliable(Msg.TrafficSpawn, w => { w.Write(id); NetIO.Put(w, h.pos); NetIO.Put(w, h.rot); w.Write(h.mesh); });
+                n++;
+            }
+            if (n > 0) Plugin.Log.LogInfo("Trânsito: mandei " + n + " carro(s) que já existiam.");
         }
 
         /// <summary>Tio: o carro não anda sozinho (a física fica parada; a posição vem do host).</summary>
@@ -150,8 +176,9 @@ namespace JalopyCoop.Sync
             var ids = new List<int>(); var poss = new List<Vector3>(); var rots = new List<Quaternion>();
             foreach (var kv in hostCars)
             {
-                if (kv.Value == null) { gone.Add(kv.Key); continue; }
-                ids.Add(kv.Key); poss.Add(kv.Value.transform.position); rots.Add(kv.Value.transform.rotation);
+                var hc = kv.Value.car;
+                if (hc == null) { gone.Add(kv.Key); continue; }
+                ids.Add(kv.Key); poss.Add(hc.transform.position); rots.Add(hc.transform.rotation);
             }
             var net = CoopNet.Instance;
             foreach (var id in gone)
@@ -196,7 +223,7 @@ namespace JalopyCoop.Sync
                 }
             }
             for (int i = pending.Count - 1; i >= 0; i--)
-                if (now - pending[i].since > 30f)
+                if (now - pending[i].since > 60f)
                 {
                     expiredUnmatched++;
                     Plugin.Log.LogWarning("Trânsito: carro " + pending[i].id + " do host nunca achou par aqui em 30 s.");
@@ -214,6 +241,9 @@ namespace JalopyCoop.Sync
                     {
                         int id = r.ReadInt32(); var pos = NetIO.GetVector3(r); var rot = NetIO.GetQuaternion(r); int mesh = r.ReadInt32();
                         if (!IsClient) return;
+                        Remote have;
+                        if (remote.TryGetValue(id, out have) && have.car != null) return; // já casado (mandado de novo)
+                        pending.RemoveAll(p => p.id == id);
                         pending.Add(new Pending { id = id, spawn = pos, rot = rot, mesh = mesh, since = Time.realtimeSinceStartup });
                         TryMatchAll();
                         break;
@@ -236,6 +266,7 @@ namespace JalopyCoop.Sync
                         int id = r.ReadInt32();
                         if (!IsClient) return;
                         Remote rc;
+                        pending.RemoveAll(p => p.id == id);
                         if (remote.TryGetValue(id, out rc))
                         {
                             remote.Remove(id);

@@ -87,6 +87,14 @@ namespace JalopyCoop.Net
         ReturnHomeAsk = 74, // tio -> host: o tio escolheu "voltar para casa" no menu
         HostLeft = 75,      // host -> tio: saí do mundo (salvar e sair para o menu, ou fechei o jogo)
         ItemStateAsk = 76   // tio -> host: estes itens estão diferentes aqui (o host mexeu depois do save); manda como estão
+        ,
+        WorldAsk = 77,      // tio -> host: entrei no mundo; qual é a rota, os quartos pagos...
+        WorldState = 78,    // host -> tio: rota desta viagem, prateleiras e quartos pagos (antes de casar os itens)
+        JoinReady = 79,     // tio -> host: casei os itens; manda o resto do estado
+        IronBack = 81,      // qualquer lado: larguei a chave de roda (id do item): ela volta para o macaco
+        PlaceAsk = 82,      // tio -> host: entrei; onde eu estava?
+        PlaceState = 83,    // host -> tio: tinha lugar, sentado, país, posição
+        JoinState = 80      // host -> tio: portas, objetos, itens pagos, portões, balcões (o que mudou depois do save)
     }
 
     /// <summary>Teclas de direção do jogador-tio (índices de MainMenuC.assignedInputStrings).</summary>

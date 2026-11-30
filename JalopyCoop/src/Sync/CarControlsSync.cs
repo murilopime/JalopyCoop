@@ -162,6 +162,10 @@ namespace JalopyCoop.Sync
                 if (s.HandbrakePos == 1) hb.ReleaseHandBrake(); else hb.ApplyHandBrake();
             }
 
+            // Motor ligado antes de o jogo carregar o save: o tanque ainda vazio de dados dava erro e o LoadBootInventory
+            // parava no meio (as prateleiras de casa, que vêm depois, não carregavam no tio).
+            if (!JoinSync.WorldReady) return;
+
             var ign = Ignition;
             if (ign != null && ign.currentPos != s.IgnitionPos)
             {

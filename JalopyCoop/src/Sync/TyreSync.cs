@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using HarmonyLib;
 using JalopyCoop.Net;
 using UnityEngine;
 
@@ -77,8 +78,14 @@ namespace JalopyCoop.Sync
         /// </summary>
         public bool OnLocalRelease(ObjectPickupC op)
         {
-            // chave de roda voltou para o macaco (ao baixar o carro): o JackDown do outro lado faz o mesmo
-            if (op.GetComponent<TyreIronC>() != null && op.transform.parent != null && op.transform.parent.GetComponentInParent<CarJackC>() != null) return true;
+            // chave de roda voltou para o macaco: ao baixar o carro ou ao LARGAR com o carro levantado (aí não há JackDown)
+            if (op.GetComponent<TyreIronC>() != null && op.transform.parent != null && op.transform.parent.GetComponentInParent<CarJackC>() != null)
+            {
+                int ironId;
+                if (ItemSync.Instance.TryGetId(op, out ironId)) CoopNet.Instance.SendReliable(Msg.IronBack, w => w.Write(ironId));
+                Plugin.Log.LogInfo("Macaco: larguei a chave de roda");
+                return true;
+            }
 
             var jack = op.GetComponent<CarJackC>();
             if (jack == null || op.transform.parent == null) return false;
@@ -119,6 +126,19 @@ namespace JalopyCoop.Sync
             // Igual ao DragRigidbodyC (tag "CarJack") do jogo.
             jack.jackInstalledAt = rec.gameObject;
             op.targetDropOff = rec.gameObject;
+            // o jogo põe o ponto na altura do chão só no jogo de quem pega o macaco (CarJackC.PickUp)
+            // (sem contar o macaco e os pontos: com o ponto ainda clicável o raio batia nele e o macaco ficava 0,2 m alto)
+            if (rec.rayCaster != null)
+            {
+                var hits = Physics.RaycastAll(rec.rayCaster.position, -Vector3.up, 10f);
+                Array.Sort(hits, (x, y) => x.distance.CompareTo(y.distance));
+                foreach (var hit in hits)
+                {
+                    if (hit.transform.IsChildOf(jack.transform) || hit.collider.GetComponent<CarJackReceiverC>() != null) continue;
+                    rec.transform.position = new Vector3(rec.transform.position.x, hit.point.y + jack.carJackHeightAdjust, rec.transform.position.z);
+                    break;
+                }
+            }
             foreach (var t in jack.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = LayerMask.NameToLayer("Default");
             jack.SendMessage("JackEngaged", SendMessageOptions.DontRequireReceiver);
             Plugin.Log.LogInfo("Macaco: o outro jogador colocou no ponto " + rec.name);
@@ -132,6 +152,10 @@ namespace JalopyCoop.Sync
             var op = jack.GetComponent<ObjectPickupC>();
             if (cl == null || jack.jackInstalledAt == null) { Plugin.Log.LogWarning("Macaco: levantar sem ponto do macaco."); return; }
             var rec = jack.jackInstalledAt.GetComponent<CarJackReceiverC>();
+            // ainda encaixando: termina já (a animação, solta do carro, levaria o macaco para o meio do mundo)
+            iTween.Stop(jack.gameObject);
+            var bar = jack.jackBar != null ? jack.jackBar.GetComponent<BoxCollider>() : null;
+            if (bar != null && !bar.enabled) jack.ReadyJack();
             jack.transform.parent = null;
             if (op.targetDropOff != null) jack.transform.position = op.targetDropOff.transform.position;
             var box = jack.GetComponent<BoxCollider>(); if (box != null) box.enabled = false;
@@ -159,6 +183,26 @@ namespace JalopyCoop.Sync
             Plugin.Log.LogInfo("Macaco: o outro jogador levantou o carro (lado " + type + ")");
         }
 
+        /// <summary>Como largar a chave de roda no jogo (TyreIronC.ReturnToJack), sem mexer na mão do jogador local.</summary>
+        internal static void IronToJack(ObjectPickupC op)
+        {
+            var iron = op.GetComponent<TyreIronC>();
+            var cam = GameRefs.Cam;
+            var drag = cam != null ? cam.GetComponent<DragRigidbodyC>() : null;
+            if (iron == null || iron.carJack == null || drag == null) return;
+            var go = op.gameObject;
+            if (drag.isHolding1 == go || drag.isHolding2 == go || drag.isHolding3 == go) return; // já está na minha mão
+            try
+            {
+                if (ItemSync.Instance != null) ItemSync.Instance.ForgetRemote(op, 0f);
+                iTween.Stop(go);
+                bool tween = drag.tweenTransition; // ReturnToJack zera o do jogador local, que pode estar pegando outra coisa
+                iron.ReturnToJack();
+                drag.tweenTransition = tween;
+            }
+            catch (Exception e) { Plugin.Log.LogError("Macaco: chave de roda: " + e); }
+        }
+
         private void RemoteJackDown(CarJackC jack)
         {
             if (!jack.isJackedUp) return;
@@ -176,6 +220,7 @@ namespace JalopyCoop.Sync
         /// <summary>O outro jogador pegou o macaco do ponto: limpa o estado do macaco aqui (como CarJackC.PickUp).</summary>
         public void OnRemotePickUp(ObjectPickupC op)
         {
+            if (op.GetComponent<TyreIronC>() != null) iTween.Stop(op.gameObject); // ainda voltando para o macaco
             var jack = op.GetComponent<CarJackC>();
             if (jack == null) return;
             var cl = GameRefs.CarLogic;
@@ -251,11 +296,86 @@ namespace JalopyCoop.Sync
             Plugin.Log.LogInfo("Parafuso: o outro jogador " + (loose ? "soltou" : "apertou") + " " + wheel.name);
         }
 
+        // ================= tio entrando com o carro no macaco =================
+
+        internal static void WriteState(BinaryWriter w)
+        {
+            var items = ItemSync.Instance;
+            var cl = GameRefs.CarLogic;
+            var jack = cl != null && cl.jackInUse != null ? cl.jackInUse.GetComponent<CarJackC>() : null;
+            int id = -1, rec = -1;
+            if (jack != null && jack.jackInstalledAt != null && items.TryGetId(jack.GetComponent<ObjectPickupC>(), out id))
+                rec = Array.IndexOf(Receivers(), jack.jackInstalledAt.GetComponent<CarJackReceiverC>());
+            w.Write(rec >= 0 ? id : -1); w.Write(rec); w.Write(jack != null && jack.isJackedUp);
+            var list = new List<KeyValuePair<int, bool>>();
+            foreach (var ec in UnityEngine.Object.FindObjectsOfType<EngineComponentC>())
+            {
+                if (ec.bolt == null) continue;
+                var op = ec.GetComponent<ObjectPickupC>();
+                var b = ec.bolt.GetComponent<BoltLogicC>();
+                if (op == null || b == null || ec.transform.parent == null) continue;
+                var hl = ec.transform.parent.GetComponent<HoldingLogicC>();
+                if (hl == null || hl.wheelID < 1 || hl.wheelID > 4 || !items.TryGetId(op, out id)) continue; // só rodas no carro
+                list.Add(new KeyValuePair<int, bool>(id, b.boltStateLoose));
+            }
+            w.Write(list.Count);
+            foreach (var kv in list) { w.Write(kv.Key); w.Write(kv.Value); }
+        }
+
+        internal static void ReadState(BinaryReader r)
+        {
+            int id = r.ReadInt32(), rec = r.ReadInt32(); bool up = r.ReadBoolean();
+            var list = new List<KeyValuePair<int, bool>>();
+            int n = r.ReadInt32();
+            for (int i = 0; i < n; i++) { int wid = r.ReadInt32(); list.Add(new KeyValuePair<int, bool>(wid, r.ReadBoolean())); }
+            if (Instance != null) Instance.StartCoroutine(Instance.ApplyState(id, rec, up, list));
+        }
+
+        private System.Collections.IEnumerator ApplyState(int id, int rec, bool up, List<KeyValuePair<int, bool>> wheels)
+        {
+            yield return new WaitForSeconds(1f); // as rodas que o host mexeu ainda estão indo para o lugar (encaixe: 0,6 s)
+            var items = ItemSync.Instance;
+            if (items == null || !items.Ready) yield break;
+            try
+            {
+                var op = id >= 0 ? items.Item(id) : null;
+                var jack = op != null ? op.GetComponent<CarJackC>() : null;
+                if (jack != null && jack.jackInstalledAt == null)
+                {
+                    JackState st;
+                    if (!jacks.TryGetValue(jack, out st)) { st = new JackState(); jacks[jack] = st; }
+                    st.known = up;
+                    st.ignoreUntil = Time.realtimeSinceStartup + ApplyWindow;
+                    RemoteJackPlace(jack, rec);
+                    if (up)
+                    {
+                        RemoteJackUp(jack);
+                        // levantar desliga a chave (quem levanta fica com ela na mão); se está no macaco do host, dá para pegar
+                        var iron = jack.tyreIron != null ? jack.tyreIron.GetComponent<ObjectPickupC>() : null;
+                        if (iron != null && !items.HeldByOther(iron)) IronToJack(iron);
+                    }
+                }
+                else if (id >= 0 && jack == null) Plugin.Log.LogWarning("Macaco: o do host não existe aqui.");
+                int changed = 0;
+                foreach (var kv in wheels)
+                {
+                    var wheel = items.Item(kv.Key);
+                    var ec = wheel != null ? wheel.GetComponent<EngineComponentC>() : null;
+                    if (ec == null || ec.bolt == null) continue;
+                    if (ec.bolt.GetComponent<BoltLogicC>().boltStateLoose == kv.Value) continue;
+                    RemoteBolt(wheel, kv.Value);
+                    changed++;
+                }
+                Plugin.Log.LogInfo("Entrada: macaco " + (id < 0 ? "fora do carro" : up ? "levantado" : "no carro") + ", " + changed + " parafuso(s) acertado(s).");
+            }
+            catch (Exception e) { Plugin.Log.LogError("Entrada: macaco: " + e); }
+        }
+
         // ================= rede =================
 
         private void OnReliableData(Msg type, BinaryReader r)
         {
-            if (type != Msg.JackPlace && type != Msg.JackUp && type != Msg.JackDown && type != Msg.BoltState) return;
+            if (type != Msg.JackPlace && type != Msg.JackUp && type != Msg.JackDown && type != Msg.BoltState && type != Msg.IronBack) return;
             var items = ItemSync.Instance;
             if (items == null || !items.Ready) return;
             try
@@ -263,6 +383,7 @@ namespace JalopyCoop.Sync
                 int id = r.ReadInt32();
                 var op = items.Item(id);
                 if (op == null) { Plugin.Log.LogWarning("TyreSync " + type + ": item " + id + " sem par aqui."); return; }
+                if (type == Msg.IronBack) { IronToJack(op); Plugin.Log.LogInfo("Macaco: o outro jogador largou a chave de roda"); return; }
                 if (type == Msg.BoltState) { RemoteBolt(op, r.ReadBoolean()); return; }
 
                 var jack = op.GetComponent<CarJackC>();
@@ -275,6 +396,26 @@ namespace JalopyCoop.Sync
                 if (type == Msg.JackUp) RemoteJackUp(jack); else RemoteJackDown(jack);
             }
             catch (Exception e) { Plugin.Log.LogError("TyreSync " + type + ": " + e); }
+        }
+    }
+
+    /// <summary>
+    /// O macaco da loja (e o que volta do save) vem com um lugar vazio na lista de pontos. O jogo só o tira no jogo de quem
+    /// pega o macaco (PickUp → IntoInventory); no do outro o JackEngaged parava no meio com erro: o macaco não prendia no carro.
+    /// </summary>
+    [HarmonyPatch]
+    internal static class JackEmptySpotPatch
+    {
+        private static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(CarJackC), "JackEngaged");
+            yield return AccessTools.Method(typeof(CarJackC), "ThrowLogic");
+        }
+
+        private static void Prefix(CarJackC __instance)
+        {
+            if (__instance.carJackDropOffs != null) __instance.carJackDropOffs.RemoveAll(o => o == null);
+            if (__instance.carLogic == null) __instance.carLogic = GameObject.FindWithTag("CarLogic");
         }
     }
 }

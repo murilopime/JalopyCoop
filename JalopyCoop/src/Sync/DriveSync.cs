@@ -181,6 +181,7 @@ namespace JalopyCoop.Sync
         {
             var net = CoopNet.Instance;
             UpdateVirtualDriver();
+            HideDriverExit();
             if (net == null || !net.Connected) return;
             if (Time.realtimeSinceStartup > hintUntil) Hint = null;
             // F5 (trocar o volante) tirado a pedido do usuário: a troca é pelas interações do jogo (portas/bancos).
@@ -397,6 +398,7 @@ namespace JalopyCoop.Sync
         private System.Collections.IEnumerator HostExitPassengerSide(CarLogicC cl)
         {
             if (cl.doorExit == null) yield break;
+            HostExitStarted(1f);
             if (!cl.doorExit.activeSelf) { cl.doorExit.SetActive(true); yield return null; yield return null; }
             var exit = cl.doorExit.GetComponent<DoorExitLogicC>();
             if (exit == null) yield break;
@@ -461,14 +463,32 @@ namespace JalopyCoop.Sync
                 // Volta ao normal só se o host não sentou de verdade.
                 if (seat != null && !HostInDriverSeat())
                 {
+                    seat.isSat = false;                   // antes do DrivingStop: com o banco "ocupado" ele liga o ícone de saída
                     if (cl.isDriving) cl.DrivingStop();   // carro sem ninguém: freio de mão
-                    seat.isSat = false;
                     var player = GameRefs.Player;
                     var rc = player != null ? player.GetComponent<RigidbodyControllerC>() : null;
                     if (rc != null) rc.driving = false;
                 }
                 Plugin.Log.LogInfo("Motorista virtual desligado.");
             }
+        }
+
+        private static float exitBusyUntil;
+
+        /// <summary>HOST: saindo do carro pela saída do jogo (a rotina roda no próprio ícone: não desligar no meio).</summary>
+        internal static void HostExitStarted(float seconds) { exitBusyUntil = Time.time + seconds; }
+
+        /// <summary>
+        /// HOST fora do carro ou no passageiro: a saída do motorista não é dele. O jogo ligava o ícone quando o tio abria a
+        /// porta ou largava o volante, porque o banco está "ocupado" pelo motorista virtual.
+        /// </summary>
+        private void HideDriverExit()
+        {
+            var net = CoopNet.Instance;
+            if (net == null || net.Mode != CoopMode.Host || !net.Connected || Time.time < exitBusyUntil) return;
+            if (HostInDriverSeat() && !HostPassenger) return;
+            var cl = GameRefs.CarLogic;
+            if (cl != null && cl.doorExit != null && cl.doorExit.activeSelf) cl.doorExit.SetActive(false);
         }
 
         private void SetRemoteDriving(bool on)

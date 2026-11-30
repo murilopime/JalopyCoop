@@ -118,6 +118,23 @@ namespace JalopyCoop.Sync
             catch (Exception e) { Plugin.Log.LogError("RoutePlanSync: " + e); }
         }
 
+        internal void Resend() { SendIfChanged(true); }
+
+        /// <summary>O plano de agora, no mesmo formato da mensagem.</summary>
+        internal static byte[] CaptureBytes(RouteGeneratorC rg)
+        {
+            var ints = ReadInts(rg);
+            var segs = ReadSegments(rg);
+            var ms = new MemoryStream();
+            var w = new BinaryWriter(ms);
+            w.Write(Hash(rg.routeLevel, ints, segs)); w.Write(rg.routeLevel); w.Write(rg.drivingTowardsHome);
+            w.Write(ints.Length); foreach (var v in ints) w.Write(v);
+            foreach (var a in segs) { w.Write(a.Length); foreach (var n in a) w.Write(n); }
+            return ms.ToArray();
+        }
+
+        internal static void ApplyBytes(byte[] data) { ReadAndApply(new BinaryReader(new MemoryStream(data))); }
+
         private static string Road(int[] ints, int n)
         {
             int i = Array.IndexOf(IntFields, "route" + n + "RoadCode");
@@ -129,14 +146,19 @@ namespace JalopyCoop.Sync
         private void OnReliableData(Msg type, BinaryReader r)
         {
             if (type != Msg.RoutePlan) return;
+            if (CoopNet.Instance.Mode != CoopMode.Client || !GameRefs.InGame || !JoinSync.WorldReady) return; // entrando: o JoinSync manda
+            try { ReadAndApply(r); }
+            catch (Exception e) { Plugin.Log.LogError("RoutePlanSync: " + e); }
+        }
+
+        private static void ReadAndApply(BinaryReader r)
+        {
             uint h = r.ReadUInt32(); int level = r.ReadInt32(); bool home = r.ReadBoolean();
             var ints = new int[r.ReadInt32()];
             for (int i = 0; i < ints.Length; i++) ints[i] = r.ReadInt32();
             var segs = new string[4][];
             for (int n = 0; n < 4; n++) { segs[n] = new string[r.ReadInt32()]; for (int i = 0; i < segs[n].Length; i++) segs[n][i] = r.ReadString(); }
-            if (CoopNet.Instance.Mode != CoopMode.Client || !GameRefs.InGame) return;
-            try { Apply(h, level, home, ints, segs); }
-            catch (Exception e) { Plugin.Log.LogError("RoutePlanSync: " + e); }
+            Apply(h, level, home, ints, segs);
         }
 
         private static void Apply(uint h, int level, bool home, int[] ints, string[][] segs)
