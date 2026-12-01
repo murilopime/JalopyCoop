@@ -62,7 +62,7 @@ namespace JalopyCoop.Net
         CarLook = 49,      // qualquer lado: pintura (1), sujeira (2) ou adesivo (3) do carro
         CityPrint = 50,    // host -> tio: impressão digital de uma cidade (conferência)
         BedState = 51,     // qualquer lado: deitei (true + posição da cama) / levantei (false)
-        DayPass = 52,      // host -> tio: os dois deitados, dormir (passa o dia)
+        DayPass = 52,      // host -> tio: os dois deitados, dormir (passa o dia); leva a seed do dia novo
         MotelPaid = 53,    // qualquer lado: paguei o quarto do motel (posição da recepção)
         DoorCash = 54,     // qualquer lado: bati numa porta do motel e o hóspede passou dinheiro (posição da porta)
         CashPicked = 55,   // qualquer lado: peguei um dinheiro solto (posição) -> o outro apaga o dele
@@ -94,6 +94,8 @@ namespace JalopyCoop.Net
         IronBack = 81,      // qualquer lado: larguei a chave de roda (id do item): ela volta para o macaco
         PlaceAsk = 82,      // tio -> host: entrei; onde eu estava?
         PlaceState = 83,    // host -> tio: tinha lugar, sentado, país, posição
+        ReadOpen = 84,      // qualquer lado: abri o mapa ou um papel (qual, e onde fica em relação à câmera)
+        ReadClose = 85,     // qualquer lado: fechei
         JoinState = 80      // host -> tio: portas, objetos, itens pagos, portões, balcões (o que mudou depois do save)
     }
 

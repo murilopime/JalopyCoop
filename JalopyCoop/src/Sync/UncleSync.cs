@@ -519,6 +519,21 @@ namespace JalopyCoop.Sync
             hlc.target = from + smoothLookWorld * 50f;
         }
 
+        /// <summary>HOST: cabeça e olhar do jogador-tio agora (para o mapa/papel que ele lê).</summary>
+        internal static bool ReadingPose(out Transform head, out Vector3 look, out bool seated)
+        {
+            head = null; look = Vector3.zero; seated = false;
+            var u = Instance;
+            var uncle = GameRefs.Uncle;
+            if (u == null || uncle == null || !u.hasRemote) return false;
+            if (u.uncleHead == null || !u.uncleHead.IsChildOf(uncle.transform)) u.uncleHead = GameRefs.FindDeep(uncle.transform, "Head");
+            head = u.uncleHead;
+            seated = u.remote.Seated;
+            var car = GameRefs.Car;
+            look = seated && car != null ? car.TransformDirection(u.remote.LookDirCar) : u.remote.LookDir;
+            return head != null && look.sqrMagnitude > 0.01f;
+        }
+
         private bool lyingShown;
 
         /// <summary>

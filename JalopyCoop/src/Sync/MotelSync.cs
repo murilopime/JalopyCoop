@@ -293,7 +293,9 @@ namespace JalopyCoop.Sync
             if (net == null || net.Mode != CoopMode.Host || Sleeping) return;
             if (!LocalLying || !RemoteLying) return;
             Plugin.Log.LogInfo("Motel: os dois deitados, passando o dia.");
-            net.SendReliable(Msg.DayPass);
+            uint salt = DaySeed.Fresh();
+            net.SendReliable(Msg.DayPass, w => w.Write(salt));
+            DaySeed.Apply(salt, "dia novo");
             Sleep();
         }
 
@@ -551,6 +553,7 @@ namespace JalopyCoop.Sync
                     }
                     case Msg.DayPass:
                         if (CoopNet.Instance.Mode != CoopMode.Client) return;
+                        DaySeed.Apply(r.ReadUInt32(), "dia novo, do host"); // antes de o jogo sortear as rotas do dia
                         if (localBed == null) { Plugin.Log.LogWarning("Motel: o host mandou dormir mas não deitei aqui."); return; }
                         Plugin.Log.LogInfo("Motel: o host mandou dormir.");
                         Sleep();
@@ -629,6 +632,7 @@ namespace JalopyCoop.Sync
             if (MotelSync.AllowOriginal || !MotelSync.CoopActive || MotelSync.Instance == null)
             {
                 if (!Traverse.Create(__instance).Field("block").GetValue<bool>()) JoinSync.DayStarted(); // ninguém entra até salvar
+                if (!MotelSync.AllowOriginal && !HostLeaveSync.InHostWorld && !Traverse.Create(__instance).Field("block").GetValue<bool>()) DaySeed.Apply(DaySeed.Fresh(), "dia novo");
                 return true;
             }
             __result = MotelSync.Instance.LieDown(__instance);

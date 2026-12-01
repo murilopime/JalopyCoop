@@ -279,6 +279,7 @@ namespace JalopyCoop.Sync
             // Cabeça segue o olhar (depois do Animator, que roda antes do LateUpdate).
             // O olhar chega 20x/s em coordenadas do mundo, mas o carro é mostrado 100 ms atrasado: passa para
             // o espaço do carro (com a rotação do MESMO pacote) e suaviza, senão a cabeça treme nas curvas.
+            readSeated = s.HostSat;
             if (head != null && s.HostLook.sqrMagnitude > 0.001f)
             {
                 Vector3 look = s.HostLook.normalized;
@@ -290,11 +291,27 @@ namespace JalopyCoop.Sync
                     look = car.rotation * smoothLookCar;
                 }
                 else smoothLookCar = Vector3.zero;
+                readLook = look;
                 var forward = passenger ? car.forward : puppet.transform.forward;
                 var desired = Quaternion.FromToRotation(forward, look);
                 desired = Quaternion.RotateTowards(Quaternion.identity, desired, MaxHeadTurn);
                 head.rotation = desired * head.rotation;
             }
+        }
+
+        private static HostPuppet self;
+        private Vector3 readLook;
+        private bool readSeated;
+
+        private void Awake() { self = this; }
+
+        /// <summary>Cabeça e olhar do host agora (para o mapa/papel que ele lê).</summary>
+        internal static bool ReadingPose(out Transform head, out Vector3 look, out bool seated)
+        {
+            head = self != null && self.puppet != null ? self.head : null;
+            look = self != null ? self.readLook : Vector3.zero;
+            seated = self != null && self.readSeated;
+            return head != null && look.sqrMagnitude > 0.01f;
         }
 
         private bool lying;

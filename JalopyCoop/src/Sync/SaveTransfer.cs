@@ -146,7 +146,7 @@ namespace JalopyCoop.Sync
                         fs.Read(data, 0, data.Length);
                     }
                 }
-                net.SendReliable(Msg.SaveData, w => { w.Write(data.Length); w.Write(data); });
+                net.SendReliable(Msg.SaveData, w => { w.Write(data.Length); w.Write(data); w.Write(SeededRandom.WorldSalt); });
                 Plugin.Log.LogInfo("Save: mandei o save ao tio (" + data.Length + " bytes, #" + SeededRandom.Hash(Convert.ToBase64String(data)).ToString("X8") + ").");
             }
             catch (Exception e) { Plugin.Log.LogError("Save: falha ao mandar: " + e); }
@@ -190,10 +190,12 @@ namespace JalopyCoop.Sync
             if (type != Msg.SaveData) return;
             int len = r.ReadInt32();
             var data = r.ReadBytes(len);
+            uint salt = r.ReadUInt32();
             if (CoopNet.Instance.Mode != CoopMode.Client) return;
             if (GameRefs.InGame) { Plugin.Log.LogWarning("Save: chegou com o jogo já carregado; para entrar no mundo do host, volte ao menu."); inGameHintUntil = Time.realtimeSinceStartup + 10f; return; }
             try
             {
+                DaySeed.Apply(salt, "do host"); // antes de a cidade nascer
                 UseHostSave(data); // as configurações são do jogador, não do mundo
                 HaveHostSave = true;
                 Plugin.Log.LogInfo("Save: usando o save do host (" + len + " bytes, #" + SeededRandom.Hash(Convert.ToBase64String(data)).ToString("X8") + "). O save deste PC não foi mexido.");

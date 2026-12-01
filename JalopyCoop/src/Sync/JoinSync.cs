@@ -380,7 +380,7 @@ namespace JalopyCoop.Sync
         }
 
         // Endereço de um objeto: raiz (nome e lugar) + caminho. A posição não serve: gaveta aberta sai do lugar.
-        private static void WriteAddress(BinaryWriter w, Transform t)
+        internal static void WriteAddress(BinaryWriter w, Transform t)
         {
             var car = GameRefs.Car;
             bool inCar = car != null && t.IsChildOf(car);
@@ -389,7 +389,7 @@ namespace JalopyCoop.Sync
             w.Write(ItemSync.PathFrom(root, t));
         }
 
-        private static Transform ReadAddress(BinaryReader r, GameObject[] roots)
+        internal static Transform ReadAddress(BinaryReader r, GameObject[] roots)
         {
             bool inCar = r.ReadBoolean(); string rootName = r.ReadString(); var pos = NetIO.GetVector3(r); string path = r.ReadString();
             Transform root = null;

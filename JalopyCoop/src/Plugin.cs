@@ -46,6 +46,7 @@ namespace JalopyCoop
             var harmony = new Harmony(Guid);
             harmony.PatchAll(typeof(Plugin).Assembly);
             SeededRandom.Install(harmony); // 4d: mundo sorteado igual nos dois jogos
+            DaySeed.Init(); // seed nova a cada dia
 
             var go = new GameObject("JalopyCoop");
             DontDestroyOnLoad(go);
@@ -61,6 +62,7 @@ namespace JalopyCoop
             go.AddComponent<ControlSync>();
             go.AddComponent<RadioSync>();
             go.AddComponent<JoinSync>();
+            go.AddComponent<ReadingSync>();
             go.AddComponent<RouteSync>();
             go.AddComponent<TimeSync>();
             go.AddComponent<ShopSync>();

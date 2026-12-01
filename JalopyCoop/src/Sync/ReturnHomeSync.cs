@@ -56,7 +56,7 @@ namespace JalopyCoop.Sync
             if (net == null || net.Mode != CoopMode.Host || !net.Connected || ES3.loadedSave == null) return;
             hostGoing = true;
             byte[] data = SaveTransfer.MemorySaveBytes();
-            net.SendReliable(Msg.ReturnHome, w => { w.Write(data.Length); w.Write(data); });
+            net.SendReliable(Msg.ReturnHome, w => { w.Write(data.Length); w.Write(data); w.Write(SeededRandom.WorldSalt); });
             Plugin.Log.LogInfo("Voltar para casa: mandei o save novo ao tio (" + data.Length + " bytes).");
             reloading = true;
         }
@@ -87,10 +87,12 @@ namespace JalopyCoop.Sync
             if (type != Msg.ReturnHome) return;
             int len = r.ReadInt32();
             var data = r.ReadBytes(len);
+            uint salt = r.ReadUInt32();
             if (CoopNet.Instance.Mode != CoopMode.Client) return;
             try
             {
                 SaveTransfer.UseHostSave(data);
+                DaySeed.Apply(salt, "do host");
                 Plugin.Log.LogInfo("Voltar para casa: o host voltou; usando o save novo dele (" + len + " bytes) e recarregando.");
                 reloading = true;
                 StartCoroutine(ClientReload());

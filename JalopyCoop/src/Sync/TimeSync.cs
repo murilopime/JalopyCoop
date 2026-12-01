@@ -53,10 +53,15 @@ namespace JalopyCoop.Sync
                 w.Write(t); w.Write(paused); w.Write(morning);
                 w.Write(chosen); w.Write(w1); w.Write(w2); w.Write(w3); w.Write(rain); // clima (4f)
                 for (int i = 0; i < 4; i++) w.Write(used[i]);
-                // relógio parado: o jogo não redesenha o céu; manda como ele está aqui
-                var env = paused ? c.GetCurrentEnvironmentState() : null;
-                w.Write(env != null);
-                if (env != null) WriteEnv(w, env);
+                // o céu só muda durante as transições (amanhecer, anoitecer): fora delas fica como estava, e quem entra
+                // depois fica com o do carregamento. Manda o céu de agora e a transição em andamento.
+                var tr = Traverse.Create(c);
+                var env = c.GetCurrentEnvironmentState();
+                var src = tr.Field("_sourceEnvironmentState").GetValue<EnvironmentState>();
+                var cur = tr.Field("_currentTransition").GetValue<TimeOfDayTransition>();
+                bool has = env != null && src != null;
+                w.Write(has);
+                if (has) { WriteEnv(w, env); WriteEnv(w, src); w.Write(cur != null ? Array.IndexOf(c.timeOfDayTransitions, cur) : -1); }
             });
         }
 
@@ -68,7 +73,8 @@ namespace JalopyCoop.Sync
             int chosen = r.ReadInt32(), w1 = r.ReadInt32(), w2 = r.ReadInt32(), w3 = r.ReadInt32(), rain = r.ReadInt32();
             var chances = new int[4];
             for (int i = 0; i < 4; i++) chances[i] = r.ReadInt32();
-            EnvironmentState env = r.ReadBoolean() ? ReadEnv(r) : null;
+            EnvironmentState env = null, src = null; int step = -1;
+            if (r.ReadBoolean()) { env = ReadEnv(r); src = ReadEnv(r); step = r.ReadInt32(); }
             HostTime = t; HostRoute = chosen; HostWeather = new[] { w1, w2, w3, rain }; HasHost = true;
             if (CoopNet.Instance.Mode != CoopMode.Client || !GameRefs.InGame) return;
             try
@@ -91,7 +97,7 @@ namespace JalopyCoop.Sync
                 }
             }
             catch (Exception e) { Plugin.Log.LogError("TimeSync: " + e); }
-            try { if (env != null) FixSky(env, t); }
+            try { if (env != null) { FixSky(env, t); FixMovingSky(env, src, step); } }
             catch (Exception e) { Plugin.Log.LogError("TimeSync céu: " + e); }
             try { FixWeather(chosen, w1, w2, w3, rain, chances); }
             catch (Exception e) { Plugin.Log.LogError("TimeSync clima: " + e); }
@@ -142,6 +148,34 @@ namespace JalopyCoop.Sync
             Traverse.Create(c).Field("_currentTransition").SetValue(null); // quando o relógio andar, continua a partir deste céu
             AccessTools.Method(typeof(DNC_DayNight), "ApplyEnvironmentState").Invoke(c, new object[] { host });
             Plugin.Log.LogInfo("Hora: céu igual ao do host (relógio parado às " + (t / 3600f).ToString("0.00") + " h).");
+        }
+
+        // ================= céu com o relógio andando =================
+
+        private static bool Close(Color a, Color b)
+        {
+            return Mathf.Abs(a.r - b.r) < 0.1f && Mathf.Abs(a.g - b.g) < 0.1f && Mathf.Abs(a.b - b.b) < 0.1f;
+        }
+
+        /// <summary>
+        /// Só quando o céu está bem diferente do host (o atraso de 1 s e o minuto de folga da hora não chegam a isso):
+        /// copia o céu e a transição, e daí em diante os dois seguem iguais. Sem transição em andamento o jogo não mexe
+        /// no céu, e o tio que voltava às 9 h ficava com o escuro do carregamento (teste de 2026-12-01).
+        /// </summary>
+        private static void FixMovingSky(EnvironmentState host, EnvironmentState src, int step)
+        {
+            var c = Clock;
+            if (c == null || c.isPaused) return;
+            var mine = c.GetCurrentEnvironmentState();
+            if (mine != null && Mathf.Abs(mine.skyboxBlendValue - host.skyboxBlendValue) < 0.1f && Mathf.Abs(mine.sunIntensity - host.sunIntensity) < 0.1f
+                && Mathf.Abs(mine.fogDensity - host.fogDensity) < 0.005f && Close(mine.ambientLight, host.ambientLight) && Close(mine.fogColor, host.fogColor)
+                && Close(mine.sunColor, host.sunColor) && Close(mine.skyboxTintColor, host.skyboxTintColor)) return;
+            bool ok = step >= 0 && step < c.timeOfDayTransitions.Length;
+            var tr = Traverse.Create(c);
+            tr.Field("_sourceEnvironmentState").SetValue(src);
+            tr.Field("_currentTransition").SetValue(ok ? c.timeOfDayTransitions[step] : null);
+            AccessTools.Method(typeof(DNC_DayNight), "ApplyEnvironmentState").Invoke(c, new object[] { host });
+            Plugin.Log.LogInfo("Hora: céu igual ao do host (" + c.timeInHours.ToString("0.00") + " h, " + (ok ? "transição " + step : "sem transição") + ").");
         }
 
         private float lastWeatherFix = -100f;

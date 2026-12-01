@@ -33,7 +33,7 @@ namespace JalopyCoop.Sync
         private float sendTimer;
 
         // tio
-        private class Remote { public SmartAICar car; public Vector3 pos; public Quaternion rot; public bool has; }
+        private class Remote { public SmartAICar car; public Vector3 pos; public Quaternion rot; public bool has; public Fx fx; }
         private readonly Dictionary<int, Remote> remote = new Dictionary<int, Remote>();
         private class Pending { public int id; public Vector3 spawn; public Quaternion rot; public int mesh; public float since; }
         private readonly List<Pending> pending = new List<Pending>();
@@ -77,6 +77,53 @@ namespace JalopyCoop.Sync
             return mf != null ? Array.IndexOf(c.chasisMesh, mf.sharedMesh) : -1;
         }
 
+        // ================= fumaça e som =================
+        // O SmartAICar.Update (que não roda no tio) é quem DESLIGA a fumaça dos pneus, que nasce ligada, e baixa o som de
+        // freada, que o jogo levanta ao abrir/fechar porta ou vidro. Sem ele o carro andava freando para sempre no tio.
+
+        private struct Fx { public byte slip, skid, engine, pitch; }
+
+        private static readonly AccessTools.FieldRef<SmartAICar, GameObject> SkidOf = AccessTools.FieldRefAccess<SmartAICar, GameObject>("skidAudio");
+        private static readonly AccessTools.FieldRef<SmartAICar, GameObject> EngineOf = AccessTools.FieldRefAccess<SmartAICar, GameObject>("engineAudio");
+        private static readonly AccessTools.FieldRef<SmartAICar, List<GameObject>> SmokeOf = AccessTools.FieldRefAccess<SmartAICar, List<GameObject>>("WheelParticles");
+
+        private static bool Slips(WheelCollider w)
+        {
+            WheelHit hit;
+            if (w == null || !w.GetGroundHit(out hit)) return false;
+            return Mathf.Abs(hit.sidewaysSlip) > 5f || Mathf.Abs(hit.forwardSlip) > 2.5f; // como o SmokeInstantiateRate
+        }
+
+        private static AudioSource SourceOf(GameObject go) { return go != null ? go.GetComponent<AudioSource>() : null; }
+
+        private static Fx ReadFx(SmartAICar c)
+        {
+            var fx = new Fx();
+            if (Slips(c.FrontRightWheelCollider)) fx.slip |= 1;
+            if (Slips(c.FrontLeftWheelCollider)) fx.slip |= 2;
+            if (Slips(c.RearRightWheelCollider)) fx.slip |= 4;
+            if (Slips(c.RearLeftWheelCollider)) fx.slip |= 8;
+            var s = SourceOf(SkidOf(c)); if (s != null) fx.skid = (byte)(Mathf.Clamp01(s.volume) * 255f);
+            s = SourceOf(EngineOf(c)); if (s != null) { fx.engine = (byte)(Mathf.Clamp01(s.volume) * 255f); fx.pitch = (byte)(Mathf.Clamp(s.pitch, 0f, 2.5f) * 100f); }
+            return fx;
+        }
+
+        private static void ApplyFx(SmartAICar c, Fx fx)
+        {
+            var smoke = SmokeOf(c);
+            for (int i = 0; smoke != null && i < smoke.Count; i++)
+            {
+                // a lista do jogo traz também as fumaças dos outros carros (SmokeInit procura pelo nome na cena)
+                if (smoke[i] == null || !smoke[i].transform.IsChildOf(c.transform)) continue;
+                var pe = smoke[i].GetComponent<ParticleEmitter>();
+                if (pe != null) pe.emit = i < 4 && (fx.slip & (1 << i)) != 0;
+            }
+            var s = SourceOf(SkidOf(c)); if (s != null) s.volume = fx.skid / 255f;
+            s = SourceOf(EngineOf(c)); if (s != null) { s.volume = fx.engine / 255f; s.pitch = fx.pitch / 100f; }
+        }
+
+        private static readonly Fx Quiet = new Fx { engine = 64, pitch = 100 };
+
         // ================= nascimento =================
 
         internal void CarStarted(SmartAICar c)
@@ -101,6 +148,15 @@ namespace JalopyCoop.Sync
             else if (IsClient)
             {
                 Freeze(c);
+                // todas as da lista: as que nasceram agora vêm ligadas, e o jogo pode tê-las posto em outro carro
+                var smoke = SmokeOf(c);
+                if (smoke != null)
+                    foreach (var g in smoke)
+                    {
+                        var pe = g != null ? g.GetComponent<ParticleEmitter>() : null;
+                        if (pe != null) pe.emit = false;
+                    }
+                ApplyFx(c, Quiet);
                 localCars.Add(new Local { car = c, born = Time.realtimeSinceStartup });
                 TryMatchAll();
             }
@@ -173,12 +229,12 @@ namespace JalopyCoop.Sync
             sendTimer = 0f;
             if (hostCars.Count == 0) return;
             var gone = new List<int>();
-            var ids = new List<int>(); var poss = new List<Vector3>(); var rots = new List<Quaternion>();
+            var ids = new List<int>(); var poss = new List<Vector3>(); var rots = new List<Quaternion>(); var fxs = new List<Fx>();
             foreach (var kv in hostCars)
             {
                 var hc = kv.Value.car;
                 if (hc == null) { gone.Add(kv.Key); continue; }
-                ids.Add(kv.Key); poss.Add(hc.transform.position); rots.Add(hc.transform.rotation);
+                ids.Add(kv.Key); poss.Add(hc.transform.position); rots.Add(hc.transform.rotation); fxs.Add(ReadFx(hc));
             }
             var net = CoopNet.Instance;
             foreach (var id in gone)
@@ -191,7 +247,11 @@ namespace JalopyCoop.Sync
             net.SendReliable(Msg.TrafficMove, w =>
             {
                 w.Write(ids.Count);
-                for (int i = 0; i < ids.Count; i++) { w.Write(ids[i]); NetIO.Put(w, poss[i]); NetIO.Put(w, rots[i]); }
+                for (int i = 0; i < ids.Count; i++) 
+                {
+                    w.Write(ids[i]); NetIO.Put(w, poss[i]); NetIO.Put(w, rots[i]);
+                    w.Write(fxs[i].slip); w.Write(fxs[i].skid); w.Write(fxs[i].engine); w.Write(fxs[i].pitch);
+                }
             });
         }
 
@@ -206,6 +266,7 @@ namespace JalopyCoop.Sync
                 var t = r.car.transform;
                 if ((t.position - r.pos).sqrMagnitude > 400f) { t.position = r.pos; t.rotation = r.rot; } // longe demais: pula
                 else { t.position = Vector3.Lerp(t.position, r.pos, k); t.rotation = Quaternion.Slerp(t.rotation, r.rot, k); }
+                ApplyFx(r.car, r.fx);
             }
             matchTimer += Time.unscaledDeltaTime;
             if (matchTimer < 0.5f) return;
@@ -254,10 +315,11 @@ namespace JalopyCoop.Sync
                         for (int i = 0; i < n; i++)
                         {
                             int id = r.ReadInt32(); var pos = NetIO.GetVector3(r); var rot = NetIO.GetQuaternion(r);
+                            var fx = new Fx { slip = r.ReadByte(), skid = r.ReadByte(), engine = r.ReadByte(), pitch = r.ReadByte() };
                             if (!IsClient) continue;
                             Remote rc;
                             if (!remote.TryGetValue(id, out rc)) remote[id] = rc = new Remote();
-                            rc.pos = pos; rc.rot = rot; rc.has = true;
+                            rc.pos = pos; rc.rot = rot; rc.fx = fx; rc.has = true;
                         }
                         break;
                     }
