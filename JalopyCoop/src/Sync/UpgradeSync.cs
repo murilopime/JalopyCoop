@@ -45,8 +45,8 @@ namespace JalopyCoop.Sync
             var net = CoopNet.Instance;
             if (net == null || !net.Connected || net.Mode != CoopMode.Client || gotState) return;
             if (!GameRefs.InGame) { inGameSince = -1f; return; }
-            if (inGameSince < 0f) { inGameSince = Time.realtimeSinceStartup; return; }
-            if (Time.realtimeSinceStartup - inGameSince < 5f) return; // deixa o LoadExtras do save rodar antes
+            if (inGameSince < 0f) { inGameSince = JoinSync.Running; return; }
+            if (JoinSync.Running - inGameSince < 5f) return; // deixa o LoadExtras do save rodar antes
             askTimer -= Time.unscaledDeltaTime;
             if (askTimer > 0f) return;
             askTimer = 3f;

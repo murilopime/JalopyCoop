@@ -281,7 +281,7 @@ namespace JalopyCoop.Sync
             if (!LocalLying || Sleeping) return;
             var style = new GUIStyle(GUI.skin.label) { fontSize = 20, alignment = TextAnchor.MiddleCenter };
             style.normal.textColor = Color.white;
-            string text = RemoteLying ? "Os dois deitados..." : "Esperando o outro jogador deitar.\nClique para levantar.";
+            string text = JalopyCoop.UI.Lang.T(RemoteLying ? "bothlying" : "waitlie");
             GUI.Label(new Rect(0, Screen.height * 0.75f, Screen.width, 60), text, style);
         }
 

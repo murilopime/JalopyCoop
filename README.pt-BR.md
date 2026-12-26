@@ -36,13 +36,14 @@ O zip já traz o [BepInEx 5](https://github.com/BepInEx/BepInEx), que é o carre
 2. Aperte **F7**. A sala do host aparece em "Salas na rede".
 3. Clique em **Conectar**. Você entra sozinho no mundo do host.
 
+> O mod usa o idioma que você escolhe no Jalopy. Todos os 19 idiomas do jogo estão incluídos. Achou uma tradução ruim? Os textos ficam em [`JalopyCoop/src/Lang`](JalopyCoop/src/Lang), um arquivo por idioma.
+
 ### Jogando pela internet
 
-O modo mais fácil é com o [Radmin VPN](https://www.radmin-vpn.com/): os dois entram na mesma rede e a sala aparece normalmente.
+Use o [Radmin VPN](https://www.radmin-vpn.com/): os dois entram na mesma rede e a sala aparece normalmente.
+Se ela não aparecer, o tio pode digitar o IP do host no Radmin em **Conectar por IP**.
 
-Sem VPN:
-- O host libera a porta **7777** (TCP e UDP) no roteador.
-- O tio digita o IP do host em **Conectar por IP**.
+Não abra a porta do mod no roteador: a sala não tem senha.
 
 ### Teclas
 
@@ -58,6 +59,7 @@ Todas as ações no jogo usam as interações normais do Jalopy: portas, bancos,
 Depois da primeira vez que o jogo abre, o arquivo `BepInEx/config/jalopycoop.cfg` é criado. Nele dá para mudar:
 
 - `NomeDaSala`: o nome da sala.
+- `Apelido`: o nome que o host vê quando você entra como tio. Também dá para mudar no F7.
 - `Porta`: padrão 7777.
 - `MostrarLinhaCoop`: mostra ou esconde a linha do co-op.
 - Ajustes finos de posição dos modelos dos jogadores.

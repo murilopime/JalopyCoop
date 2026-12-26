@@ -13,13 +13,18 @@ namespace JalopyCoop.UI
         public ConfigEntry<string> HostAddress;
         public ConfigEntry<int> Port;
         public ConfigEntry<string> RoomName;
+        public ConfigEntry<string> Nick;
         public ConfigEntry<bool> ShowStatus;
 
         private bool open;
+        /// <summary>Testes: janela aberta sem apertar F7 (LangShots).</summary>
+        internal static bool ForceOpen;
         private Rect window = new Rect(20, 60, 460, 120);
+        private const float LabelWidth = 150f; // cabe o texto mais comprido entre os idiomas
         private string ipText;
         private string portText;
         private bool cursorWasVisible;
+        private bool wasInGame;
         private CursorLockMode cursorWasLock;
 
         private void Start()
@@ -48,12 +53,18 @@ namespace JalopyCoop.UI
                         + ", tela " + Screen.currentResolution.refreshRate + " Hz).");
                 }
             }
+            bool inGame = JalopyCoop.Sync.GameRefs.InGame;
+            // O tio clica Conectar e a janela ficava aberta a viagem toda, com o mouse solto. O mundo abriu: fecha
+            // (sem mexer no mouse: o MouseLook do jogo prende ele de novo).
+            if (inGame && !wasInGame) open = false;
+            wasInGame = inGame;
             if (Input.GetKeyDown(KeyCode.F3) && ShowStatus != null) ShowStatus.Value = !ShowStatus.Value; // esconde/mostra a linha do co-op (fica salvo)
             if (Input.GetKeyDown(KeyCode.F7))
             {
                 open = !open;
                 if (open)
                 {
+                    window.height = 120f; // volta a crescer só o que precisar
                     cursorWasVisible = Cursor.visible;
                     cursorWasLock = Cursor.lockState;
                     Cursor.visible = true;
@@ -73,21 +84,36 @@ namespace JalopyCoop.UI
             }
         }
 
+        /// <summary>
+        /// A janela nunca sai da tela (resolução menor, arrasto com o mouse preso no jogo): fora dela o F7 parecia não
+        /// funcionar, e só abrir o jogo de novo resolvia.
+        /// </summary>
+        private void KeepOnScreen()
+        {
+            float x = Mathf.Clamp(window.x, 0f, Mathf.Max(0f, Screen.width - window.width));
+            float y = Mathf.Clamp(window.y, 0f, Mathf.Max(0f, Screen.height - window.height));
+            if (x == window.x && y == window.y) return;
+            if (window.xMax < 40f || window.x > Screen.width - 40f || window.yMax < 40f || window.y > Screen.height - 40f)
+                Plugin.Log.LogInfo("F7: a janela estava fora da tela (" + (int)window.x + ", " + (int)window.y + "); trouxe de volta.");
+            window.x = x;
+            window.y = y;
+        }
+
         private void OnGUI()
         {
             var net = CoopNet.Instance;
             if (net == null) return;
 
-            string line = "Co-op: " + net.Status;
+            string line = "Co-op: " + net.Status; // no idioma do jogo (Lang)
             if (net.Connected) line += " | ping " + net.PingMs + " ms";
             line += " | " + fps + " fps";
-            line += "   [F7 menu | F3 esconde esta linha";
-            line += "]";
+            line += "   [" + Lang.T("keys") + "]";
             if (ShowStatus == null || ShowStatus.Value) GUI.Label(new Rect(10, 6, 1400, 22), line);
 
             // Avisos (DriveSync.Hint) não aparecem mais na tela: pedido do usuário. Vão para o log.
 
-            if (open) window = GUILayout.Window(0x4A43, window, DrawWindow, "Jalopy Co-op", GUILayout.Width(460));
+            if (open || ForceOpen) KeepOnScreen();
+            if (open || ForceOpen) window = GUILayout.Window(0x4A43, window, DrawWindow, "Jalopy Co-op", GUILayout.Width(460));
             var disc = RoomDiscovery.Instance;
             if (disc != null) disc.Listening = open && !JalopyCoop.Sync.GameRefs.InGame;
         }
@@ -100,49 +126,55 @@ namespace JalopyCoop.UI
         {
             var net = CoopNet.Instance;
             bool inGame = JalopyCoop.Sync.GameRefs.InGame;
-            GUILayout.Label("Status: " + net.Status);
+            GUILayout.Label(Lang.T("status", net.Status));
             GUILayout.Space(6);
 
             if (net.Mode == CoopMode.Host)
             {
-                GUILayout.Label("Sala \"" + RoomName.Value + "\" criada. O tio abre o F7 no menu do jogo e clica Conectar.");
-                if (GUILayout.Button(net.Connected ? "Fechar sala (desconecta o tio)" : "Fechar sala")) net.Stop();
+                GUILayout.Label(Lang.T("roomopen", RoomName.Value, Lang.T("connect")));
+                if (GUILayout.Button(Lang.T(net.Connected ? "closeroomkick" : "closeroom"))) net.Stop();
             }
             else if (net.Mode == CoopMode.Client)
             {
-                if (GUILayout.Button("Desconectar")) net.Stop();
+                if (GUILayout.Button(Lang.T("disconnect"))) net.Stop();
             }
             else if (inGame)
             {
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("Nome da sala:", GUILayout.Width(95));
+                GUILayout.Label(Lang.T("roomname"), GUILayout.Width(LabelWidth));
                 RoomName.Value = GUILayout.TextField(RoomName.Value ?? "", 40, GUILayout.Width(200));
                 GUILayout.EndHorizontal();
                 PortField();
-                if (GUILayout.Button("Criar sala (você é o motorista)"))
+                if (GUILayout.Button(Lang.T("create")))
                 {
                     SavePort();
                     var rd = RoomDiscovery.Instance;
                     if (rd != null) rd.RoomName = RoomName.Value;
                     net.StartHost(Port.Value);
                 }
-                GUILayout.Label("Para entrar como TIO, volte ao menu principal do jogo e abra o F7 lá.");
+                GUILayout.Label(Lang.T("joinhint"));
             }
             else
             {
                 var rd = RoomDiscovery.Instance;
-                GUILayout.Label("Salas na rede:");
-                if (rd != null && rd.ListenError != null) GUILayout.Label("  Não deu para procurar salas: " + rd.ListenError);
-                else if (rd == null || rd.Rooms.Count == 0) GUILayout.Label("  Procurando... (o host precisa entrar no save e criar a sala)");
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(Lang.T("nick"), GUILayout.Width(LabelWidth));
+                Nick.Value = GUILayout.TextField(Nick.Value ?? "", CoopNet.MaxNick, GUILayout.Width(200));
+                GUILayout.EndHorizontal();
+                net.Nick = Nick.Value;
+                GUILayout.Space(8);
+                GUILayout.Label(Lang.T("rooms"));
+                if (rd != null && rd.ListenError != null) GUILayout.Label("  " + Lang.T("searchfail", rd.ListenError));
+                else if (rd == null || rd.Rooms.Count == 0) GUILayout.Label("  " + Lang.T("searching"));
                 else
                 {
                     foreach (var r in rd.Rooms.ToArray())
                     {
                         GUILayout.BeginHorizontal();
                         bool sameVersion = r.Protocol == CoopNet.ProtocolVersion;
-                        GUILayout.Label("  " + r.Name + "  (" + r.Ip + ":" + r.Port + ")" + (sameVersion ? "" : "  — versão do mod diferente!"), GUILayout.Width(330));
+                        GUILayout.Label("  " + r.Name + "  (" + r.Ip + ":" + r.Port + ")" + (sameVersion ? "" : "  - " + Lang.T("otherversion")), GUILayout.Width(300));
                         GUI.enabled = sameVersion;
-                        if (GUILayout.Button("Conectar", GUILayout.Width(80)))
+                        if (GUILayout.Button(Lang.T("connect")))
                         {
                             HostAddress.Value = r.Ip;
                             ipText = r.Ip;
@@ -153,26 +185,26 @@ namespace JalopyCoop.UI
                     }
                 }
                 GUILayout.Space(8);
-                GUILayout.Label("Pela internet (sem VPN): digite o IP do host.");
+                GUILayout.Label(Lang.T("byinternet"));
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("IP do host:", GUILayout.Width(80));
+                GUILayout.Label(Lang.T("hostip"), GUILayout.Width(LabelWidth));
                 ipText = GUILayout.TextField(ipText, GUILayout.Width(170));
                 GUILayout.EndHorizontal();
                 PortField();
-                if (GUILayout.Button("Conectar por IP"))
+                if (GUILayout.Button(Lang.T("connectip")))
                 {
                     SavePort();
                     HostAddress.Value = ipText.Trim();
                     net.StartClient(HostAddress.Value, Port.Value);
                 }
             }
-            GUI.DragWindow();
+            GUI.DragWindow(new Rect(0f, 0f, 10000f, 20f)); // só pela barra do título
         }
 
         private void PortField()
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Porta:", GUILayout.Width(80));
+            GUILayout.Label(Lang.T("port"), GUILayout.Width(LabelWidth));
             portText = GUILayout.TextField(portText, GUILayout.Width(60));
             GUILayout.EndHorizontal();
         }

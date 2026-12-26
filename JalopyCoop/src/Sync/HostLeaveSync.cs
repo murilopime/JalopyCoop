@@ -3,6 +3,7 @@ using System.Collections;
 using System.IO;
 using HarmonyLib;
 using JalopyCoop.Net;
+using JalopyCoop.UI;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -13,8 +14,9 @@ namespace JalopyCoop.Sync
     ///  - Host: manda "saí" (HostLeft); fechando o jogo, a conexão cai de qualquer jeito.
     ///  - Tio: com "saí" ou com a conexão caindo dentro do mundo do host, desconecta e volta ao menu principal.
     ///  - Tio "Salvar e sair" dele: o save fica bloqueado (só o host salva), então desconecta e vai ao menu também.
-    ///  - Save do tio protegido: enquanto ele está no mundo do host (InHostWorld) nada grava o arquivo, mesmo depois
-    ///    de desconectar; no menu o save do PC dele volta para a memória (o do host era só cópia).
+    ///  - Save do tio protegido: enquanto ele está no mundo do host (InHostWorld) ou com o save do host na memória
+    ///    (SaveTransfer.HostSaveInMemory, já no menu) nada grava o arquivo, mesmo depois de desconectar; no menu o save
+    ///    do PC dele volta para a memória (o do host era só cópia).
     /// Só por evento: nada de varrer a cena.
     /// </summary>
     public class HostLeaveSync : MonoBehaviour
@@ -24,7 +26,7 @@ namespace JalopyCoop.Sync
 
         private static HostLeaveSync instance;
         private static bool leaving;
-        private static string notice;
+        private static Phrase notice;
         private static float noticeUntil = -1f;
 
         private void Start()
@@ -39,37 +41,42 @@ namespace JalopyCoop.Sync
         private void OnSceneLoaded(Scene s, LoadSceneMode m)
         {
             var net = CoopNet.Instance;
-            if (s.buildIndex != 0)
+            if (s.buildIndex == 1) return; // o menu ainda não é o mundo do host, mesmo conectado
+            if (s.buildIndex >= FirstWorldScene)
             {
                 if (net != null && net.Mode == CoopMode.Client) InHostWorld = true;
+                else if (SaveTransfer.HostSaveInMemory)
+                {
+                    InHostWorld = true; // a conexão caiu com os olhos fechando: não fica sozinho na cópia do mundo do host
+                    GoToMenu(Lost);
+                }
                 return;
             }
             leaving = false;
-            if (!InHostWorld) return;
+            if (!InHostWorld && !SaveTransfer.HostSaveInMemory) return;
             InHostWorld = false;
-            RestoreOwnSave();
+            SaveTransfer.RestoreOwnSave();
         }
 
-        /// <summary>Tio no menu: tira da memória a cópia do save do host e lê de novo o save deste PC.</summary>
-        private static void RestoreOwnSave()
-        {
-            try
-            {
-                var es = ES3.Global;
-                var load = AccessTools.Method(typeof(ES3), "LoadSaveFile");
-                if (es != null && load != null) load.Invoke(es, null); // passa pelo SaveLoadPatch (só leitura)
-                Plugin.Log.LogInfo("Sair: de volta ao menu; o save deste PC voltou para a memória (o do host era só cópia).");
-            }
-            catch (Exception e) { Plugin.Log.LogError("Sair: não deu para reler o save deste PC: " + e); }
-        }
+        // 0 = tela inicial (idioma), 1 = menu, 2 = carregando, 3 = mundo
+        private const int FirstWorldScene = 2;
+
+        private static readonly Phrase Lost = Phrase.Of("lost");
 
         private void OnConnectionChanged(bool connected)
         {
             var net = CoopNet.Instance;
             if (connected || net.Connected) return; // SessionReset (voltar para casa) não é saída
-            if (!InHostWorld || leaving) return;
-            if (SceneManager.GetActiveScene().buildIndex == 0) return;
-            GoToMenu("A conexão com o host caiu. Você voltou ao menu.");
+            if (leaving) return;
+            if (SceneManager.GetActiveScene().buildIndex >= FirstWorldScene)
+            {
+                if (InHostWorld) GoToMenu(Lost);
+                return;
+            }
+            // Ainda na tela inicial ou no menu, já com o save do host na memória
+            if (!SaveTransfer.HostSaveInMemory) return;
+            if (SaveTransfer.EnterStarted) GoToMenu(Lost); // já entrando: volta à tela inicial, e lá o save volta
+            else SaveTransfer.RestoreOwnSave();
         }
 
         private static void OnHostLeft()
@@ -78,7 +85,7 @@ namespace JalopyCoop.Sync
             if (net.Mode != CoopMode.Client) return;
             Plugin.Log.LogInfo("Sair: o host saiu do mundo.");
             if (!InHostWorld || leaving) { net.Stop(); return; }
-            GoToMenu("O host saiu do jogo. Você voltou ao menu.");
+            GoToMenu(Phrase.Of("hostleft"));
             net.Stop();
         }
 
@@ -87,22 +94,22 @@ namespace JalopyCoop.Sync
         {
             var net = CoopNet.Instance;
             if (leaving) return;
-            GoToMenu("Você saiu do mundo do host (o progresso fica no save do host).");
+            GoToMenu(Phrase.Of("youleft"));
             if (net != null) net.Stop();
         }
 
-        private static void GoToMenu(string why)
+        private static void GoToMenu(Phrase why)
         {
             if (leaving || instance == null) return;
             leaving = true;
             notice = why;
             noticeUntil = Time.realtimeSinceStartup + 8f;
-            Plugin.Log.LogInfo("Sair: " + why);
+            Plugin.Log.LogInfo("Sair: " + why.Log);
             instance.StartCoroutine(instance.LoadMenu());
         }
 
         /// <summary>Tio: volta ao menu por um motivo do co-op (ex.: o save que ele carregou ficou velho).</summary>
-        internal static void LeaveBecause(string why)
+        internal static void LeaveBecause(Phrase why)
         {
             GoToMenu(why);
             CoopNet.Instance.Stop();
@@ -130,7 +137,7 @@ namespace JalopyCoop.Sync
             if (notice == null || Time.realtimeSinceStartup > noticeUntil) return;
             var style = new GUIStyle(GUI.skin.label) { fontSize = 22, alignment = TextAnchor.MiddleCenter };
             style.normal.textColor = Color.white;
-            GUI.Label(new Rect(0, Screen.height * 0.5f - 40, Screen.width, 80), notice, style);
+            GUI.Label(new Rect(0, Screen.height * 0.5f - 40, Screen.width, 80), notice.ToString(), style);
         }
     }
 

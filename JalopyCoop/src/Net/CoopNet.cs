@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using JalopyCoop.UI;
 using UnityEngine;
 
 namespace JalopyCoop.Net
@@ -22,42 +23,58 @@ namespace JalopyCoop.Net
     /// </summary>
     public class CoopNet : MonoBehaviour
     {
-        public const int ProtocolVersion = 51;
+        public const int ProtocolVersion = 53;
         private const float SendInterval = 0.05f;   // 20 pacotes por segundo
-        private const float TimeoutSeconds = 10f;
+        private const float TimeoutSeconds = 20f;
+        private const float LoadingTimeoutSeconds = 120f; // alguém está carregando o mundo: o jogo dele pode travar no fim
+        private const float ReplaceAfterSeconds = 12f;    // o mesmo tio voltando, com a conexão velha muda
         private const float ConnectTimeoutSeconds = 8f;
+        private const float HelloTimeoutSeconds = 15f;    // conectou e não disse quem é: solta a vaga (só cabe um)
+        public const int MaxNick = 20;
         private const int SIO_UDP_CONNRESET = -1744830452;
 
         public static CoopNet Instance { get; private set; }
 
         public CoopMode Mode { get; private set; }
         public bool Connected { get; private set; }
-        public string Status { get; private set; }
+        private Phrase status = Phrase.Of("off");
+        /// <summary>O que está acontecendo, no idioma do jogo (para a tela).</summary>
+        public string Status { get { return status.ToString(); } }
         public int PingMs { get; private set; }
+        /// <summary>Tio: como o host me vê (escolhido no F7; vazio = só "tio"). Nunca o nome de usuário do Windows.</summary>
+        public string Nick = "";
 
-        public event Action<HostStateData> OnHostState;
-        public event Action<ClientStateData> OnClientState;
+        // Cada assinante roda separado (Call): um erro num sistema não derruba a conexão nem cala os outros.
+        private Action<HostStateData>[] hostStateSubs = new Action<HostStateData>[0];
+        private Action<ClientStateData>[] clientStateSubs = new Action<ClientStateData>[0];
+        private Action<bool>[] connectionSubs = new Action<bool>[0];
+        private Action<Msg>[] reliableSubs = new Action<Msg>[0];
+        private Action<Msg, BinaryReader>[] reliableDataSubs = new Action<Msg, BinaryReader>[0];
+
+        public event Action<HostStateData> OnHostState { add { hostStateSubs = With(hostStateSubs, value); } remove { hostStateSubs = Without(hostStateSubs, value); } }
+        public event Action<ClientStateData> OnClientState { add { clientStateSubs = With(clientStateSubs, value); } remove { clientStateSubs = Without(clientStateSubs, value); } }
         public Func<HostStateData> BuildHostState;
         public Func<HostStateData, HostStateData> BuildHostStateExtra; // outros sistemas completam o pacote
         public Func<ClientStateData> BuildClientState;
-        public event Action<bool> OnConnectionChanged;
+        public event Action<bool> OnConnectionChanged { add { connectionSubs = With(connectionSubs, value); } remove { connectionSubs = Without(connectionSubs, value); } }
         /// <summary>Mensagens confiáveis simples (só o tipo), ex.: pedido/entrega do volante.</summary>
-        public event Action<Msg> OnReliable;
-        /// <summary>Mensagem confiável com dados (o leitor já passou do byte de tipo).</summary>
-        public event Action<Msg, BinaryReader> OnReliableData;
+        public event Action<Msg> OnReliable { add { reliableSubs = With(reliableSubs, value); } remove { reliableSubs = Without(reliableSubs, value); } }
+        /// <summary>Mensagem confiável com dados (o leitor já passou do byte de tipo, para cada assinante).</summary>
+        public event Action<Msg, BinaryReader> OnReliableData { add { reliableDataSubs = With(reliableDataSubs, value); } remove { reliableDataSubs = Without(reliableDataSubs, value); } }
 
         private TcpListener listener;
         private TcpClient tcp;
+        private FramedSocket link;             // as mensagens por cima do tcp (null enquanto conecta)
         private IAsyncResult connecting;
         private float connectStarted;
+        private float acceptedAt;              // host: quando a conexão atual chegou
+        private string typedAddress;           // tio: o endereço que digitou (não vai para o log)
         private UdpClient udp;
         private IPEndPoint remoteUdp;          // para onde mando UDP
         private IPAddress remoteIp;
         private int port;
         public int Port { get { return port; } }
 
-        private readonly List<byte> tcpBuffer = new List<byte>();
-        private readonly byte[] readChunk = new byte[8192];
         private readonly Dictionary<byte, uint> lastSeqIn = new Dictionary<byte, uint>();
         private uint seqOut;
         private float sendTimer;
@@ -67,7 +84,6 @@ namespace JalopyCoop.Net
         private void Awake()
         {
             Instance = this;
-            Status = "Desligado";
             PingMs = -1;
         }
 
@@ -83,12 +99,12 @@ namespace JalopyCoop.Net
                 listener.Start();
                 udp = MakeUdp(port);
                 Mode = CoopMode.Host;
-                Status = "Hospedando na porta " + port + " | IPs: " + LocalIps() + " | aguardando o tio...";
-                Plugin.Log.LogInfo(Status);
+                status = Phrase.Of("hosting", port, LocalIps());
+                Plugin.Log.LogInfo(ForLog(status.Log));
             }
             catch (Exception e)
             {
-                Fail("Falha ao hospedar na porta " + port + ": " + e.Message);
+                Fail(Phrase.Of("hostfail", port, e.Message));
             }
         }
 
@@ -98,6 +114,7 @@ namespace JalopyCoop.Net
             try
             {
                 this.port = port;
+                typedAddress = address;
                 remoteIp = Resolve(address);
                 udp = MakeUdp(0);
                 tcp = new TcpClient();
@@ -106,12 +123,12 @@ namespace JalopyCoop.Net
                 connectStarted = Time.realtimeSinceStartup;
                 remoteUdp = new IPEndPoint(remoteIp, port);
                 Mode = CoopMode.Client;
-                Status = "Conectando em " + remoteIp + ":" + port + "...";
-                Plugin.Log.LogInfo(Status);
+                status = Phrase.Of("connecting", remoteIp + ":" + port);
+                Plugin.Log.LogInfo(ForLog(status.Log));
             }
             catch (Exception e)
             {
-                Fail("Falha ao conectar em " + address + ":" + port + ": " + e.Message);
+                Fail(Phrase.Of("connectfail", address + ":" + port, e.Message));
             }
         }
 
@@ -119,52 +136,62 @@ namespace JalopyCoop.Net
         {
             bool was = Connected;
             Connected = false;
-            CloseTcp();
+            CloseTcp(300); // o último aviso ("o host saiu") precisa sair
             if (listener != null) { try { listener.Stop(); } catch { } listener = null; }
             if (udp != null) { try { udp.Close(); } catch { } udp = null; }
             connecting = null;
             remoteUdp = null;
             lastSeqIn.Clear();
             Mode = CoopMode.Off;
-            Status = "Desligado";
+            status = Phrase.Of("off");
             PingMs = -1;
-            if (was && OnConnectionChanged != null) OnConnectionChanged(false);
+            if (was) RaiseConnection(false);
         }
 
-        private void Fail(string msg)
+        private void Fail(Phrase msg)
         {
-            Plugin.Log.LogError(msg);
+            Plugin.Log.LogError(ForLog(msg.Log));
             Stop();
-            Status = msg;
+            status = msg;
         }
+
+        /// <summary>Tio: sai da sala e mostra o motivo no F7.</summary>
+        internal void Leave(Phrase why)
+        {
+            if (Mode == CoopMode.Client) Fail(why);
+        }
+
+        /// <summary>Texto para o log, sem IP: quem relata um bug publica esse arquivo. Na tela o IP continua aparecendo inteiro.</summary>
+        private string ForLog(string text) { return Privacy.Hide(text, typedAddress); }
 
         /// <summary>Perdeu o outro lado. O host volta a esperar; o cliente desliga.</summary>
-        private void Drop(string reason)
+        /// <param name="detail">Detalhe técnico, só para o log.</param>
+        private void Drop(Phrase reason, string detail = null)
         {
-            Plugin.Log.LogInfo("Desconectado: " + reason);
+            Plugin.Log.LogInfo("Desconectado: " + ForLog(reason.Log + (detail != null ? " [" + detail + "]" : "")));
             bool was = Connected;
             Connected = false;
-            CloseTcp();
+            CloseTcp(0);
             remoteUdp = null;
             lastSeqIn.Clear();
             PingMs = -1;
             if (Mode == CoopMode.Host)
             {
-                Status = "Tio saiu (" + reason + "). Aguardando...";
+                status = Phrase.Of("uncleleft", reason);
             }
             else
             {
                 if (udp != null) { try { udp.Close(); } catch { } udp = null; }
                 Mode = CoopMode.Off;
-                Status = "Desconectado (" + reason + ")";
+                status = Phrase.Of("disconnected", reason);
             }
-            if (was && OnConnectionChanged != null) OnConnectionChanged(false);
+            if (was) RaiseConnection(false);
         }
 
-        private void CloseTcp()
+        private void CloseTcp(int waitMs)
         {
+            if (link != null) { link.Close(waitMs); link = null; }
             if (tcp != null) { try { tcp.Close(); } catch { } tcp = null; }
-            tcpBuffer.Clear();
             lagTcp.Clear();
             lagUdp.Clear();
         }
@@ -186,10 +213,82 @@ namespace JalopyCoop.Net
             {
                 if (a.AddressFamily == AddressFamily.InterNetwork) return a;
             }
-            throw new Exception("não achei o IP de " + address);
+            throw new SocketException((int)SocketError.HostNotFound); // a mensagem vem no idioma do Windows
+        }
+
+        // ================= assinantes =================
+
+        private static T[] With<T>(T[] list, T item)
+        {
+            var l = new T[list.Length + 1];
+            list.CopyTo(l, 0);
+            l[list.Length] = item;
+            return l;
+        }
+
+        private static T[] Without<T>(T[] list, T item)
+        {
+            var l = new List<T>(list);
+            l.Remove(item);
+            return l.ToArray();
+        }
+
+        private void RaiseConnection(bool connected)
+        {
+            foreach (var h in connectionSubs)
+            {
+                try { h(connected); }
+                catch (Exception e) { LogHandlerError(connected ? "ao conectar" : "ao desconectar", e); }
+            }
+        }
+
+        private void RaiseReliable(Msg type, BinaryReader r)
+        {
+            if (!Connected) return;
+            foreach (var h in reliableSubs)
+            {
+                try { h(type); }
+                catch (Exception e) { LogHandlerError("mensagem " + type, e); }
+            }
+            long start = r.BaseStream.Position;
+            foreach (var h in reliableDataSubs)
+            {
+                if (!Connected) return; // um deles saiu da sala
+                r.BaseStream.Position = start; // cada um lê do começo, mesmo que outro tenha parado no meio
+                try { h(type, r); }
+                catch (Exception e) { LogHandlerError("mensagem " + type, e); }
+            }
+        }
+
+        private struct ErrorSeen { public float last; public int hidden; }
+        private readonly Dictionary<string, ErrorSeen> errorsSeen = new Dictionary<string, ErrorSeen>();
+
+        /// <summary>Erro num sistema do mod: vai para o log, no máximo 1x a cada 5 s para o mesmo erro (o estado chega 20x/s).</summary>
+        private void LogHandlerError(string where, Exception e)
+        {
+            string key = where + "|" + e.GetType().Name + "|" + e.Message;
+            ErrorSeen seen;
+            float now = Time.realtimeSinceStartup;
+            if (errorsSeen.TryGetValue(key, out seen) && now - seen.last < 5f)
+            {
+                seen.hidden++;
+                errorsSeen[key] = seen;
+                return;
+            }
+            if (errorsSeen.Count > 200) errorsSeen.Clear();
+            Plugin.Log.LogError("Erro " + where + (seen.hidden > 0 ? " (+" + seen.hidden + " iguais)" : "") + ": " + ForLog(e.ToString()));
+            errorsSeen[key] = new ErrorSeen { last = now };
         }
 
         // ================= laço principal =================
+
+        /// <summary>Quanto tempo esperar sem ouvir o outro lado. Carregar o mundo num PC lento pode passar de 10 s parado.</summary>
+        private float SilenceLimit()
+        {
+            bool loading = JalopyCoop.Sync.ReturnHomeSync.Reloading
+                || (Mode == CoopMode.Host ? !JalopyCoop.Sync.JoinSync.UncleJoined : !JalopyCoop.Sync.JoinSync.WorldReady);
+            return loading ? LoadingTimeoutSeconds : TimeoutSeconds;
+        }
 
         private void Update()
         {
@@ -204,19 +303,26 @@ namespace JalopyCoop.Net
                 ReadUdp();
                 FlushLag();
                 if (Mode == CoopMode.Off) return;
-
-                if (Connected && Time.realtimeSinceStartup - lastHeard > TimeoutSeconds)
+                if (Mode == CoopMode.Host && !Connected && tcp != null && Time.realtimeSinceStartup - acceptedAt > HelloTimeoutSeconds)
                 {
-                    Drop("sem resposta há " + (int)TimeoutSeconds + " s");
+                    Plugin.Log.LogInfo("Uma conexão não disse quem era em " + (int)HelloTimeoutSeconds + " s; fechei para liberar a vaga.");
+                    CloseTcp(0);
+                    lastSeqIn.Clear();
+                }
+
+                float silent = Time.realtimeSinceStartup - lastHeard;
+                if (Connected && silent > TimeoutSeconds && silent > SilenceLimit())
+                {
+                    Drop(Phrase.Of("silence", (int)silent));
                     return;
                 }
                 if (Connected) SendPeriodic();
             }
             catch (Exception e)
             {
-                Plugin.Log.LogError("Erro de rede: " + e);
-                if (Mode == CoopMode.Host) Drop(e.Message);
-                else Fail("Erro de rede: " + e.Message);
+                Plugin.Log.LogError("Erro de rede: " + ForLog(e.ToString()));
+                if (Mode == CoopMode.Host) Drop(Phrase.Of("neterror", e.Message));
+                else Fail(Phrase.Of("neterror", e.Message));
             }
         }
 
@@ -224,6 +330,9 @@ namespace JalopyCoop.Net
         {
             if (listener == null || !listener.Pending()) return;
             var incoming = listener.AcceptTcpClient();
+            var ip = ((IPEndPoint)incoming.Client.RemoteEndPoint).Address;
+            // A internet do tio caiu e ele está voltando: a conexão velha ainda parece aberta aqui
+            if (tcp != null && ip.Equals(remoteIp) && Time.realtimeSinceStartup - lastHeard > ReplaceAfterSeconds) Drop(Phrase.Of("returning"));
             if (tcp != null)
             {
                 incoming.Close(); // MVP: só um tio por vez
@@ -231,9 +340,10 @@ namespace JalopyCoop.Net
             }
             tcp = incoming;
             tcp.NoDelay = true;
-            remoteIp = ((IPEndPoint)tcp.Client.RemoteEndPoint).Address;
-            lastHeard = Time.realtimeSinceStartup;
-            Plugin.Log.LogInfo("Conexão TCP de " + tcp.Client.RemoteEndPoint + ", aguardando Hello...");
+            link = new FramedSocket(tcp.Client);
+            remoteIp = ip;
+            lastHeard = acceptedAt = Time.realtimeSinceStartup;
+            Plugin.Log.LogInfo("Conexão TCP de " + ForLog(ip.ToString()) + ", aguardando Hello...");
         }
 
         private void FinishConnect()
@@ -243,62 +353,49 @@ namespace JalopyCoop.Net
             {
                 if (Time.realtimeSinceStartup - connectStarted > ConnectTimeoutSeconds)
                 {
-                    Fail("Host não respondeu em " + remoteIp + ":" + port + " (IP certo? host clicou Hospedar? firewall?)");
+                    Fail(Phrase.Of("noanswer", remoteIp + ":" + port));
                 }
                 return;
             }
             try { tcp.EndConnect(connecting); }
-            catch (Exception e) { connecting = null; Fail("Não conectou em " + remoteIp + ":" + port + ": " + e.Message); return; }
+            catch (Exception e) { connecting = null; Fail(Phrase.Of("connectfail", remoteIp + ":" + port, e.Message)); return; }
             connecting = null;
+            link = new FramedSocket(tcp.Client);
             lastHeard = Time.realtimeSinceStartup;
 
             var ms = new MemoryStream();
             var w = new BinaryWriter(ms);
             w.Write((byte)Msg.Hello);
             w.Write(ProtocolVersion);
-            w.Write(Environment.UserName ?? "tio");
+            w.Write(Privacy.CleanName(Nick, MaxNick, ""));
             w.Write(((IPEndPoint)udp.Client.LocalEndPoint).Port);
+            w.Write(Plugin.Version); // no fim: um host antigo lê o começo e ignora isto
             SendTcp(ms.ToArray());
-            Status = "Conectado, aguardando o host aceitar...";
+            status = Phrase.Of("waitaccept");
         }
 
         // ================= TCP (mensagens com tamanho) =================
 
         private void SendTcp(byte[] payload)
         {
-            if (tcp == null) return;
-            var frame = new byte[payload.Length + 4];
-            BitConverter.GetBytes(payload.Length).CopyTo(frame, 0);
-            payload.CopyTo(frame, 4);
-            tcp.GetStream().Write(frame, 0, frame.Length);
+            if (link != null) link.Send(payload); // não trava: o que não couber agora sai nos próximos quadros
         }
 
         private void ReadTcp()
         {
-            if (tcp == null || connecting != null) return;
-            var sock = tcp.Client;
-            if (sock.Poll(0, SelectMode.SelectRead) && sock.Available == 0)
+            var l = link;
+            if (l == null) return;
+            l.Flush();
+            l.Receive();
+            byte[] payload;
+            while (link == l && (payload = l.Next()) != null) // quem recebe pode fechar a conexão no meio
             {
-                Drop("conexão fechada");
-                return;
-            }
-            while (tcp != null && sock.Available > 0)
-            {
-                int n = tcp.GetStream().Read(readChunk, 0, Math.Min(readChunk.Length, sock.Available));
-                if (n <= 0) { Drop("conexão fechada"); return; }
-                for (int i = 0; i < n; i++) tcpBuffer.Add(readChunk[i]);
-            }
-            while (tcpBuffer.Count >= 4)
-            {
-                int len = BitConverter.ToInt32(tcpBuffer.GetRange(0, 4).ToArray(), 0);
-                if (len < 0 || len > 1 << 20) { Drop("pacote TCP inválido"); return; }
-                if (tcpBuffer.Count < 4 + len) break;
-                var payload = tcpBuffer.GetRange(4, len).ToArray();
-                tcpBuffer.RemoveRange(0, 4 + len);
                 lastHeard = Time.realtimeSinceStartup;
                 if (LagMs > 0) lagTcp.Enqueue(new KeyValuePair<float, byte[]>(Time.realtimeSinceStartup + LagMs / 2000f, payload));
                 else HandleTcp(new BinaryReader(new MemoryStream(payload)));
             }
+            // Só depois de entregar o que chegou: o "o host saiu" vem junto com o fim da conexão
+            if (link == l && l.Error != null) Drop(Phrase.Of("closed"), l.Error);
         }
 
         // ================= atraso simulado (só para teste local: -coop-lag=ms) =================
@@ -334,34 +431,79 @@ namespace JalopyCoop.Net
             {
                 case Msg.Hello:
                 {
+                    if (Mode != CoopMode.Host || Connected) break;
                     int version = r.ReadInt32();
-                    string name = r.ReadString();
+                    string name = Privacy.CleanName(r.ReadString(), MaxNick, "");
                     int clientUdpPort = r.ReadInt32();
+                    string mod = HasMore(r) ? Privacy.CleanName(r.ReadString(), 12, "?") : null; // mods antigos não mandam
                     remoteUdp = new IPEndPoint(remoteIp, clientUdpPort);
-                    Plugin.Log.LogInfo("Hello de " + name + " (protocolo " + version + "), UDP " + remoteUdp);
+                    Plugin.Log.LogInfo("Hello de " + (name == "" ? "(sem apelido)" : name) + " (mod " + (mod ?? "antigo") + ", protocolo " + version + "), UDP " + clientUdpPort + ".");
                     if (version != ProtocolVersion)
                     {
-                        Plugin.Log.LogWarning("Versão do mod diferente no tio: " + version + " (host " + ProtocolVersion + ")");
+                        Reply(Msg.Refuse);
+                        Refused(Phrase.Of("uncletried", name == "" ? (object)Phrase.Of("uncle") : name, Other(mod, version), Plugin.Version));
+                        break;
                     }
-                    var ms = new MemoryStream();
-                    var w = new BinaryWriter(ms);
-                    w.Write((byte)Msg.Welcome);
-                    w.Write(1);
-                    SendTcp(ms.ToArray());
-                    SetConnected("Tio conectado: " + name + " (" + remoteIp + ")");
+                    Reply(Msg.Welcome);
+                    SetConnected(name == "" ? Phrase.Of("uncleon") : Phrase.Of("uncleon_name", name));
                     break;
                 }
                 case Msg.Welcome:
                 {
-                    int id = r.ReadInt32();
-                    SetConnected("Conectado ao host " + remoteIp + " (id " + id + ")");
+                    if (Mode != CoopMode.Client) break;
+                    r.ReadInt32(); // id do tio
+                    int version = HasMore(r) ? r.ReadInt32() : 0; // host antigo: só o id
+                    string mod = version != 0 ? Privacy.CleanName(r.ReadString(), 12, "?") : null;
+                    if (version != ProtocolVersion) { Fail(HostDiffers(mod)); break; }
+                    SetConnected(Phrase.Of("hoston"));
+                    break;
+                }
+                case Msg.Refuse:
+                {
+                    if (Mode != CoopMode.Client) break;
+                    r.ReadInt32(); // no lugar do id do Welcome
+                    r.ReadInt32(); // protocolo
+                    Fail(HostDiffers(Privacy.CleanName(r.ReadString(), 12, "?")));
                     break;
                 }
                 default:
-                    if (Connected && OnReliable != null) OnReliable(type);
-                    if (Connected && OnReliableData != null) OnReliableData(type, r);
+                    RaiseReliable(type, r);
                     break;
             }
+        }
+
+        private static bool HasMore(BinaryReader r) { return r.BaseStream.Position < r.BaseStream.Length; }
+
+        /// <summary>Resposta do host ao Hello: aceito (Welcome) ou versão diferente (Refuse), sempre com a versão deste lado.</summary>
+        private void Reply(Msg answer)
+        {
+            var ms = new MemoryStream();
+            var w = new BinaryWriter(ms);
+            w.Write((byte)answer);
+            w.Write(1); // id do tio
+            w.Write(ProtocolVersion);
+            w.Write(Plugin.Version);
+            SendTcp(ms.ToArray());
+        }
+
+        private static object Other(string mod, int protocol)
+        {
+            return mod ?? (object)Phrase.Of(protocol > 0 && protocol < ProtocolVersion ? "older" : "different");
+        }
+
+        private static Phrase HostDiffers(string mod)
+        {
+            return Phrase.Of("hostdiffers", mod ?? (object)Phrase.Of("older"), Plugin.Version);
+        }
+
+        /// <summary>Host: não deixou entrar. A sala continua aberta.</summary>
+        private void Refused(Phrase why)
+        {
+            Plugin.Log.LogWarning(why.Log);
+            CloseTcp(300);
+            remoteUdp = null;
+            lastSeqIn.Clear();
+            status = why;
         }
 
         /// <summary>Manda uma mensagem confiável (TCP) que é só o tipo.</summary>
@@ -393,18 +535,16 @@ namespace JalopyCoop.Net
         /// </summary>
         public void SessionReset(bool connected)
         {
-            if (!Connected || OnConnectionChanged == null) return;
-            try { OnConnectionChanged(connected); }
-            catch (Exception e) { Plugin.Log.LogError("SessionReset: " + e); }
+            if (Connected) RaiseConnection(connected);
         }
 
-        private void SetConnected(string status)
+        private void SetConnected(Phrase now)
         {
             Connected = true;
-            Status = status;
+            status = now;
             lastHeard = Time.realtimeSinceStartup;
-            Plugin.Log.LogInfo(status);
-            if (OnConnectionChanged != null) OnConnectionChanged(true);
+            Plugin.Log.LogInfo(now.Log);
+            RaiseConnection(true);
         }
 
         // ================= UDP (estado contínuo) =================
@@ -463,11 +603,25 @@ namespace JalopyCoop.Net
                     switch (type)
                     {
                         case Msg.HostState:
-                            if (OnHostState != null) OnHostState(HostStateData.Read(r));
+                        {
+                            var s = HostStateData.Read(r);
+                            foreach (var h in hostStateSubs)
+                            {
+                                try { h(s); }
+                                catch (Exception e) { LogHandlerError("no estado do host", e); }
+                            }
                             break;
+                        }
                         case Msg.ClientState:
-                            if (OnClientState != null) OnClientState(ClientStateData.Read(r));
+                        {
+                            var s = ClientStateData.Read(r);
+                            foreach (var h in clientStateSubs)
+                            {
+                                try { h(s); }
+                                catch (Exception e) { LogHandlerError("no estado do tio", e); }
+                            }
                             break;
+                        }
                         case Msg.Ping:
                         {
                             float t = r.ReadSingle();
@@ -500,17 +654,21 @@ namespace JalopyCoop.Net
             if (sendTimer < SendInterval) return;
             sendTimer = 0f;
 
-            if (Mode == CoopMode.Host && BuildHostState != null)
+            try
             {
-                var s = BuildHostState();
-                if (BuildHostStateExtra != null) s = BuildHostStateExtra(s);
-                SendUdp(Msg.HostState, w => s.Write(w));
+                if (Mode == CoopMode.Host && BuildHostState != null)
+                {
+                    var s = BuildHostState();
+                    if (BuildHostStateExtra != null) s = BuildHostStateExtra(s);
+                    SendUdp(Msg.HostState, w => s.Write(w));
+                }
+                else if (Mode == CoopMode.Client && BuildClientState != null)
+                {
+                    var s = BuildClientState();
+                    SendUdp(Msg.ClientState, w => s.Write(w));
+                }
             }
-            else if (Mode == CoopMode.Client && BuildClientState != null)
-            {
-                var s = BuildClientState();
-                SendUdp(Msg.ClientState, w => s.Write(w));
-            }
+            catch (Exception e) { LogHandlerError("ao montar o meu estado", e); } // pula só este pacote
         }
 
         private void OnDestroy() { Stop(); }

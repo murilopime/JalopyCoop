@@ -16,7 +16,7 @@ namespace JalopyCoop
     {
         public const string Guid = "jalopycoop";
         public const string Name = "Jalopy Co-op";
-        public const string Version = "0.1.4";
+        public const string Version = "0.1.5";
 
         internal static ManualLogSource Log;
         /// <summary>
@@ -100,6 +100,8 @@ namespace JalopyCoop
             menu.HostAddress = hostAddress;
             menu.Port = port;
             menu.RoomName = Config.Bind("Rede", "NomeDaSala", "Jalopy Co-op", "Nome da sala que o host anuncia na rede local.");
+            menu.Nick = Config.Bind("Rede", "Apelido", "", "Seu apelido: o nome que o host vê quando você entra como tio (pode ficar vazio).");
+            net.Nick = menu.Nick.Value; // o -coop-join conecta sem abrir o F7
             menu.ShowStatus = Config.Bind("Visual", "MostrarLinhaCoop", true, "Mostra a linha do co-op no alto da tela (F3 liga/desliga no jogo).");
             go.AddComponent<RoomDiscovery>().RoomName = menu.RoomName.Value;
 
@@ -127,6 +129,7 @@ namespace JalopyCoop
                 }
                 else if (arg == "-coop-mute")go.AddComponent<MuteAudio>();
                 else if (arg.StartsWith("-coop-autotest=")) go.AddComponent<AutoTest>().Scenario = arg.Substring("-coop-autotest=".Length);
+                else if (arg == "-coop-langshots") go.AddComponent<LangShots>();
                 else if (arg == "-coop-host") net.StartHost(port.Value);
                 else if (arg.StartsWith("-coop-join="))
                 {

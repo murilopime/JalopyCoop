@@ -9,6 +9,8 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <!-- A DLL publicada não leva o caminho da pasta de quem compilou (tem o nome de usuário do Windows) -->
+    <PathMap>$(MSBuildProjectDirectory)=JalopyCoop</PathMap>
     <!-- Pasta do jogo usada para referências e para instalar o plugin após compilar -->
     <GameDir Condition="'$(GameDir)' == ''">$(MSBuildThisFileDirectory)..\game-test</GameDir>
     <ManagedDir>$(GameDir)\Jalopy_Data\Managed</ManagedDir>
@@ -36,6 +38,11 @@
     <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(ManagedDir)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.ParticlesLegacyModule"><HintPath>$(ManagedDir)\UnityEngine.ParticlesLegacyModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.AudioModule"><HintPath>$(ManagedDir)\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Textos do mod, um arquivo por idioma do jogo (Lang.cs) -->
+  <ItemGroup>
+    <EmbeddedResource Include="src\Lang\*.txt" LogicalName="lang.%(Filename).txt" WithCulture="false" />
   </ItemGroup>
 
   <!-- Copia o plugin para a cópia de testes do jogo (nunca para a instalação da Steam) -->

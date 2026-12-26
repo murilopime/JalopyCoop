@@ -19,6 +19,8 @@ namespace JalopyCoop.Sync
         private static ushort bits;           // estado atual vindo do tio
         private static ushort prevBits;       // estado do quadro anterior (para GetKeyDown/Up)
         private static float joyX, joyAcc, joyRev;
+        private static float lastRemote;      // quando chegou o último estado do tio
+        private const float SilenceSeconds = 0.6f; // 12 pacotes seguidos perdidos: a internet do tio travou
 
         public static void SetRemote(ClientStateData s)
         {
@@ -26,6 +28,7 @@ namespace JalopyCoop.Sync
             joyX = s.JoyX;
             joyAcc = s.JoyAccelerate;
             joyRev = s.JoyReverse;
+            lastRemote = Time.realtimeSinceStartup;
         }
 
         public static void ClearRemote()
@@ -38,6 +41,13 @@ namespace JalopyCoop.Sync
         public static void EndFrame()
         {
             prevBits = bits;
+            // Sem notícia do tio: solta os pedais e o volante (antes o carro seguia acelerando com a última tecla).
+            // prevBits fica com o estado antigo, então no próximo quadro o jogo vê as teclas sendo soltas.
+            if (Time.realtimeSinceStartup - lastRemote > SilenceSeconds)
+            {
+                bits = 0;
+                joyX = joyAcc = joyRev = 0f;
+            }
         }
 
         private static int DriveIndex(string key)

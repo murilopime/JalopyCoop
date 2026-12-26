@@ -7,8 +7,8 @@ namespace JalopyCoop.Net
     public enum Msg : byte
     {
         // TCP (confiável)
-        Hello = 1,      // cliente -> host: versão do protocolo, nome, porta UDP do cliente
-        Welcome = 2,    // host -> cliente: id do jogador
+        Hello = 1,      // cliente -> host: versão do protocolo, nome, porta UDP do cliente, versão do mod
+        Welcome = 2,    // host -> cliente: id do jogador, protocolo, versão do mod
         // UDP (rápido, pode perder)
         HostState = 3,  // host -> cliente, ~20x/s: carro + jogador host
         ClientState = 4,// cliente -> host, ~20x/s: olhar + assento do jogador-tio
@@ -28,7 +28,7 @@ namespace JalopyCoop.Net
         // TCP (confiável): itens (MVP 4a). Quem mexe no item manda; o outro lado repete.
         ItemHello = 16,    // cliente -> host: estou no jogo, manda a lista de itens
         ItemManifest = 17, // host -> cliente: lista de itens e encaixes (id, nome, posição) para casar os ids
-        ItemHold = 18,     // qualquer lado: peguei o item (id)
+        ItemHold = 18,     // qualquer lado: peguei o item (id; true = na mão, false = só avisando onde ele está)
         ItemPlace = 19,    // qualquer lado: encaixei o item (id) no encaixe (id)
         ItemPose = 20,     // qualquer lado: posição do item na mão / voando (10x/s)
         ItemFree = 21,     // qualquer lado: item parou solto no mundo (posição final)
@@ -68,10 +68,10 @@ namespace JalopyCoop.Net
         CashPicked = 55,   // qualquer lado: peguei um dinheiro solto (posição) -> o outro apaga o dele
         MotelReset = 56,   // teste (F4): resetar o motel mais perto nos dois
         SaveRequest = 57,  // tio -> host: me manda o save (no menu, antes de Continuar)
-        SaveData = 58,     // host -> tio: o save do host (bytes do SaveFile); o tio usa só na memória
+        SaveData = 58,     // host -> tio: o save do host (só os valores: SaveWire); o tio usa só na memória
         Interact = 59,     // qualquer lado: torneira/registro (1), tampa (2) ou descarga (3): posição + estado
         BorderState = 60,  // host -> tio: estado da fronteira (janela, pronto p/ passaporte/carteira, cancela, passaporte guardado)
-        BorderSay = 61,    // host -> tio: fala do guarda da fronteira
+        BorderSay = 61,    // host -> tio: fala do guarda da fronteira (texto do host + frases pelo nome, para cada um ler no seu idioma)
         BorderAct = 62,    // tio -> host: entreguei o passaporte (1) / a carteira (2) na janela
         Economy = 63,      // host -> tio: tabela de preços do país (o tio confere e copia se diferente)
         BorderSkip = 64,   // tio -> host: cliquei para passar a fala do guarda
@@ -83,7 +83,7 @@ namespace JalopyCoop.Net
         UpgradeAsk = 70,    // tio -> host: me manda os upgrades instalados (ao entrar no jogo)
         UpgradeState = 71,  // host -> tio: upgrades instalados (bagageiro, para-choque, para-lamas, painel, faróis, ferramentas+nível)
         HomeStorage = 72,   // os 2 lados: comprei prateleira(s) do depósito em casa (total de prateleiras agora)
-        ReturnHome = 73,    // host -> tio: voltei para casa (save novo do host); o tio recarrega junto
+        ReturnHome = 73,    // host -> tio: voltei para casa (save novo do host, como no SaveData); o tio recarrega junto
         ReturnHomeAsk = 74, // tio -> host: o tio escolheu "voltar para casa" no menu
         HostLeft = 75,      // host -> tio: saí do mundo (salvar e sair para o menu, ou fechei o jogo)
         ItemStateAsk = 76   // tio -> host: estes itens estão diferentes aqui (o host mexeu depois do save); manda como estão
@@ -96,6 +96,7 @@ namespace JalopyCoop.Net
         PlaceState = 83,    // host -> tio: tinha lugar, sentado, país, posição
         ReadOpen = 84,      // qualquer lado: abri o mapa ou um papel (qual, e onde fica em relação à câmera)
         ReadClose = 85,     // qualquer lado: fechei
+        Refuse = 86,        // host -> cliente: não entra, versão do mod diferente (mesmos campos do Welcome)
         JoinState = 80      // host -> tio: portas, objetos, itens pagos, portões, balcões (o que mudou depois do save)
     }
 

@@ -14,7 +14,7 @@ namespace JalopyCoop.Patches
         {
             var net = CoopNet.Instance;
             bool client = net != null && net.Mode == CoopMode.Client;
-            if (client || JalopyCoop.Sync.HostLeaveSync.InHostWorld) // InHostWorld: ainda no mundo do host, mesmo desconectado
+            if (client || JalopyCoop.Sync.HostLeaveSync.InHostWorld || JalopyCoop.Sync.SaveTransfer.HostSaveInMemory) // InHostWorld: ainda no mundo do host, mesmo desconectado
             {
                 if (client && state == 3) JalopyCoop.Sync.ReturnHomeSync.ClientAsked(); // "voltar para casa" do tio: o host leva os dois
                 if (state == 2) JalopyCoop.Sync.HostLeaveSync.ClientQuit();           // "salvar e sair" do tio: só sai para o menu
@@ -39,7 +39,7 @@ namespace JalopyCoop.Patches
         {
             var net = JalopyCoop.Net.CoopNet.Instance;
             bool client = net != null && net.Mode == JalopyCoop.Net.CoopMode.Client;
-            if (JalopyCoop.Sync.HostLeaveSync.InHostWorld) client = true; // saindo do mundo do host: o save é a cópia do host
+            if (JalopyCoop.Sync.HostLeaveSync.InHostWorld || JalopyCoop.Sync.SaveTransfer.HostSaveInMemory) client = true; // entrando ou saindo do mundo do host: o save é a cópia do host
             foreach (var a in System.Environment.GetCommandLineArgs()) if (a.StartsWith("-coop-join=")) client = true;
             if (!client) return true;
             Plugin.Log.LogInfo("Gravar arquivo de save bloqueado no tio.");
@@ -60,20 +60,24 @@ namespace JalopyCoop.Patches
     {
         private static bool Prefix()
         {
+            JalopyCoop.Sync.SaveTransfer.OwnSaveRead(ReadFile());
+            return false;
+        }
+
+        /// <summary>O save deste PC, direto do arquivo. Sem arquivo: um save novo. null = não deu para ler.</summary>
+        internal static SaveFile ReadFile()
+        {
             string dir = UnityEngine.Application.persistentDataPath + "/Saves";
             string path = dir + "/Save.sfminsk";
             if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
-            if (!System.IO.File.Exists(path)) { ES3.loadedSave = new SaveFile(); return false; }
+            if (!System.IO.File.Exists(path)) return new SaveFile();
             for (int i = 0; i < 20; i++)
             {
                 try
                 {
-                    using (var fs = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
-                    {
-                        ES3.loadedSave = (SaveFile)new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Deserialize(fs);
-                    }
+                    var own = ReadOnce(path);
                     Plugin.Log.LogInfo("Save lido" + (i > 0 ? " (tentativa " + (i + 1) + ")" : "") + ".");
-                    return false;
+                    return own;
                 }
                 catch (System.Exception e)
                 {
@@ -82,8 +86,17 @@ namespace JalopyCoop.Patches
                 }
             }
             Plugin.Log.LogError("Save: não deu para ler. O jogo vai ficar sem save nesta sessão (e não grava por cima).");
-            ES3.loadedSave = null;
-            return false;
+            return null;
+        }
+
+        /// <summary>
+        /// Lê o arquivo no formato do jogo. Só para o arquivo DESTE PC: o que vem da rede passa pelo SaveWire (este formato
+        /// cria qualquer objeto que o arquivo pedir).
+        /// </summary>
+        internal static SaveFile ReadOnce(string path)
+        {
+            using (var fs = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                return (SaveFile)new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Deserialize(fs);
         }
     }
 

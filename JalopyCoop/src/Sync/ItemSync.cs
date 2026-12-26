@@ -18,8 +18,8 @@ namespace JalopyCoop.Sync
     /// no fim, encaixa com a lógica do próprio jogo (ObjectPickupC.DropOff), então a chave na ignição liga o carro
     /// e a peça no motor conta no desempenho.
     ///
-    /// Limitações (por enquanto): rodas/pneus (parafusos), itens que nascem depois (loja, caixas da rota),
-    /// dois jogadores pegando o mesmo item ao mesmo tempo.
+    /// Os dois pegam o mesmo item quase juntos: o host fica com ele e o tio solta (GiveUp).
+    /// O tio sai com um item na mão: o host põe o item no lugar dele ou no chão (LeaveHere).
     /// </summary>
     public class ItemSync : MonoBehaviour
     {
@@ -42,6 +42,7 @@ namespace JalopyCoop.Sync
         private float addTimer;
         private float goneTimer;
         private readonly HashSet<int> gone = new HashSet<int>();
+        private int nextItemId, nextDropId; // host: só sobem; id reaproveitado de um item que sumiu vira "fantasma" no outro jogo
         private bool hostPendingManifest;
         private float helloTimer;
         private float poseTimer;
@@ -49,8 +50,10 @@ namespace JalopyCoop.Sync
         // itens do jogador local
         private readonly HashSet<ObjectPickupC> heldLocal = new HashSet<ObjectPickupC>();
         private readonly HashSet<ObjectPickupC> warnedNoId = new HashSet<ObjectPickupC>();
+        private readonly HashSet<int> warnedMissing = new HashSet<int>();
         private class Released { public float t; public float still; }
         private readonly Dictionary<ObjectPickupC, Released> released = new Dictionary<ObjectPickupC, Released>();
+        private readonly Dictionary<ObjectPickupC, float> yielding = new Dictionary<ObjectPickupC, float>(); // tio: o host pegou junto; vou soltar (desde quando)
 
         // itens que o outro jogador está mexendo
         private class RemoteItem
@@ -78,7 +81,7 @@ namespace JalopyCoop.Sync
         {
             var net = CoopNet.Instance;
             if (net == null || !net.Connected || !GameRefs.InGame) { inGameFor = 0f; return; }
-            inGameFor += Time.unscaledDeltaTime;
+            inGameFor += Mathf.Min(Time.unscaledDeltaTime, Time.maximumDeltaTime); // travado carregando não conta
 
             // Espera o save terminar de carregar: o jogo recria peças do motor logo depois de entrar.
             if (net.Mode == CoopMode.Client && !ready && inGameFor > 4f && JoinSync.WorldReady)
@@ -109,6 +112,7 @@ namespace JalopyCoop.Sync
 
             try
             {
+                GiveUpItems();
                 TrackLocal();
                 UpdateRemote();
             }
@@ -166,12 +170,10 @@ namespace JalopyCoop.Sync
             foreach (var hl in SceneObjects<HoldingLogicC>()) if (!dropIds.ContainsKey(hl)) freshDrops.Add(hl);
             if (fresh.Count == 0 && freshDrops.Count == 0) return;
 
-            int next = 0; foreach (var k in items.Keys) next = Math.Max(next, k + 1);
-            int nextDrop = 0; foreach (var k in drops.Keys) nextDrop = Math.Max(nextDrop, k + 1);
             var itemEntries = new List<Entry>();
             foreach (var op in fresh)
             {
-                var e = new Entry { id = next++, name = NameOf(op) };
+                var e = new Entry { id = nextItemId++, name = NameOf(op) };
                 KeyPos(op.transform, out e.carSpace, out e.pos);
                 items[e.id] = op; itemIds[op] = e.id; entries[e.id] = e;
                 itemEntries.Add(e);
@@ -179,7 +181,7 @@ namespace JalopyCoop.Sync
             var dropEntries = new List<Entry>();
             foreach (var hl in freshDrops)
             {
-                var e = new Entry { id = nextDrop++, name = hl.name };
+                var e = new Entry { id = nextDropId++, name = hl.name };
                 KeyPos(hl.transform, out e.carSpace, out e.pos);
                 drops[e.id] = hl; dropIds[hl] = e.id;
                 dropEntries.Add(e);
@@ -199,7 +201,7 @@ namespace JalopyCoop.Sync
         {
             var newItems = ReadEntries(r);
             var newDrops = ReadEntries(r);
-            foreach (var e in newItems) entries[e.id] = e;
+            foreach (var e in newItems) { entries[e.id] = e; gone.Remove(e.id); }
             var unusedItems = new List<ObjectPickupC>();
             foreach (var op in SceneObjects<ObjectPickupC>()) if (!itemIds.ContainsKey(op)) unusedItems.Add(op);
             var unusedDrops = new List<HoldingLogicC>();
@@ -261,6 +263,7 @@ namespace JalopyCoop.Sync
                 entries[i] = e;
             }
             for (int i = 0; i < localDrops.Count; i++) { drops[i] = localDrops[i]; dropIds[localDrops[i]] = i; }
+            nextItemId = localItems.Count; nextDropId = localDrops.Count;
 
             CoopNet.Instance.SendReliable(Msg.ItemManifest, w =>
             {
@@ -399,6 +402,8 @@ namespace JalopyCoop.Sync
                 if (done.Contains(e.id)) continue;
                 var car = Car;
                 if (prefab == null || (e.carSpace && car == null)) { fail.Add(e.name); continue; }
+                // o jornal só existe em inglês (NewspaperC se apaga nos outros idiomas): criado aqui, sumiria e levaria o do host junto
+                if (prefab.GetComponent<NewspaperC>() != null && Language.CurrentLanguage() != LanguageCode.EN) continue;
                 var go = Instantiate(prefab.gameObject, e.carSpace ? car.TransformPoint(e.pos) : e.pos, Quaternion.identity);
                 var op = go.GetComponent<ObjectPickupC>();
                 go.name = e.name;
@@ -453,10 +458,18 @@ namespace JalopyCoop.Sync
             for (int i = 0; i < n; i++)
             {
                 var op = GetItem(r.ReadInt32());
-                if (op == null || heldLocal.Contains(op) || released.ContainsKey(op)) continue; // na mão: vai quando soltar
-                Send(Msg.ItemHold, op, w => { });
-                SendSettled(op);
+                if (op == null || InMyHand(op) || released.ContainsKey(op)) continue; // na mão: vai quando soltar
+                Send(Msg.ItemHold, op, w => w.Write(false));
                 sent++;
+                if (remote.ContainsKey(op))
+                {
+                    // Os dois pegaram juntos e o tio soltou, mas aqui ele ainda "estava com o item": deixo no lugar e
+                    // aviso quando parar, como se eu tivesse largado
+                    LeaveHere(op);
+                    released[op] = new Released();
+                    continue;
+                }
+                SendSettled(op);
             }
             Plugin.Log.LogInfo("Itens: mandei ao tio como estão " + sent + " item(ns) mexidos depois do save.");
         }
@@ -636,22 +649,28 @@ namespace JalopyCoop.Sync
 
         private void ClearIds()
         {
-            items.Clear(); itemIds.Clear(); drops.Clear(); dropIds.Clear(); entries.Clear(); gone.Clear();
+            items.Clear(); itemIds.Clear(); drops.Clear(); dropIds.Clear(); entries.Clear(); gone.Clear(); warnedMissing.Clear();
+            nextItemId = nextDropId = 0;
         }
 
         private void ResetAll()
         {
-            foreach (var kv in remote)
+            // Host: o tio saiu com itens na mão; sem isto eles ficavam parados no ar, sem dar para pegar.
+            // (No tio não importa: ele volta para o menu.)
+            if (GameRefs.InGame && !HostLeaveSync.InHostWorld)
             {
-                if (kv.Key == null) continue;
-                RestoreColliders(kv.Value);
+                foreach (var op in new List<ObjectPickupC>(remote.Keys))
+                {
+                    if (op == null) continue;
+                    try { LeaveHere(op); }
+                    catch (Exception e) { Plugin.Log.LogError("Itens: largar " + op.name + ": " + e); }
+                }
             }
-            var irons = new List<ObjectPickupC>(remote.Keys);
+            foreach (var kv in remote) if (kv.Key != null) RestoreColliders(kv.Value);
             remote.Clear();
-            // o outro caiu com a chave de roda na mão: sem isto ela ficava parada no ar (ninguém mais a larga)
-            foreach (var op in irons) if (op != null && GameRefs.InGame) TyreSync.IronToJack(op);
             heldLocal.Clear();
             released.Clear();
+            yielding.Clear();
             ClearIds();
             ready = false;
             hostPendingManifest = false;
@@ -675,8 +694,9 @@ namespace JalopyCoop.Sync
             {
                 if (heldLocal.Contains(op)) continue;
                 released.Remove(op);
+                if (yielding.ContainsKey(op)) continue; // o host pegou junto: não é meu
                 remote.Remove(op); // se o outro estava mexendo, agora é meu
-                Send(Msg.ItemHold, op, w => { });
+                Send(Msg.ItemHold, op, w => w.Write(true));
                 Plugin.Log.LogInfo("Itens: eu peguei " + op.name);
             }
             foreach (var op in heldLocal)
@@ -691,7 +711,7 @@ namespace JalopyCoop.Sync
             if (poseTimer < PoseInterval) return;
             poseTimer = 0f;
 
-            foreach (var op in heldLocal) Send(Msg.ItemPose, op, w => WritePose(w, op.transform));
+            foreach (var op in heldLocal) if (!yielding.ContainsKey(op)) Send(Msg.ItemPose, op, w => WritePose(w, op.transform));
 
             var done = new List<ObjectPickupC>();
             foreach (var kv in released)
@@ -1032,8 +1052,19 @@ namespace JalopyCoop.Sync
                 if (!ready) return;
                 int id = r.ReadInt32();
                 var op = GetItem(id);
-                if (op == null) { Plugin.Log.LogWarning("Itens: " + type + " para id " + id + " sem item aqui."); return; }
-                if (heldLocal.Contains(op)) return; // está na minha mão: o meu vale
+                if (op == null)
+                {
+                    if (warnedMissing.Add(id)) Plugin.Log.LogWarning("Itens: " + type + " para id " + id + " sem item aqui (só aviso uma vez).");
+                    return;
+                }
+                if (InMyHand(op))
+                {
+                    // Está na minha mão: o meu vale. Menos quando os dois pegaram quase juntos: aí fica com o host.
+                    // (A carteira cada um tem a sua.)
+                    if (type == Msg.ItemHold && r.ReadBoolean() && CoopNet.Instance.Mode == CoopMode.Client
+                        && !yielding.ContainsKey(op) && op.GetComponent<WalletC>() == null) yielding[op] = Time.realtimeSinceStartup;
+                    return;
+                }
 
                 switch (type)
                 {
@@ -1055,6 +1086,186 @@ namespace JalopyCoop.Sync
             {
                 Plugin.Log.LogError("ItemSync " + type + ": " + e);
             }
+        }
+
+        // ================= os dois com o mesmo item / o outro saiu com ele =================
+
+        private static DragRigidbodyC Hands
+        {
+            get { var cam = GameRefs.Cam; return cam != null ? cam.GetComponent<DragRigidbodyC>() : null; }
+        }
+
+        private static bool InSlots(DragRigidbodyC drag, GameObject go)
+        {
+            return drag != null && (drag.isHolding1 == go || drag.isHolding2 == go || drag.isHolding3 == go);
+        }
+
+        private bool InMyHand(ObjectPickupC op) { return heldLocal.Contains(op) || InSlots(Hands, op.gameObject); }
+
+        private void GiveUpItems()
+        {
+            if (yielding.Count == 0) return;
+            var drag = Hands;
+            if (drag == null) return;
+            foreach (var op in new List<ObjectPickupC>(yielding.Keys))
+            {
+                // espera o item chegar na mão (0,2 s): tirar no meio da animação o jogo o poria na mão de novo
+                if (op != null && (op.isTweenTransition || drag.tweenTransition) && Time.realtimeSinceStartup - yielding[op] < 1f) continue;
+                yielding.Remove(op);
+                if (op != null) GiveUp(op, drag);
+            }
+        }
+
+        /// <summary>Tio: o host pegou este item quase ao mesmo tempo. Sai da minha mão e passa a seguir a do host.</summary>
+        private void GiveUp(ObjectPickupC op, DragRigidbodyC drag)
+        {
+            var go = op.gameObject;
+            if (InSlots(drag, go))
+            {
+                // apaga os lugares acesos (encaixes, pontos do macaco, adesivos), como ao largar no jogo
+                try { op.NoLongerHolding(); }
+                catch (Exception e) { Plugin.Log.LogWarning("Itens: soltar " + op.name + ": " + e.Message); }
+                foreach (var c in op.GetComponents<MonoBehaviour>())
+                {
+                    if (c == null || c == op) continue;
+                    var m = c.GetType().GetMethod("ThrowLogic", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+                        | System.Reflection.BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                    if (m == null) continue;
+                    try { m.Invoke(c, null); }
+                    catch (Exception e) { Plugin.Log.LogWarning("Itens: soltar " + op.name + ": " + e.Message); }
+                }
+                // na mão o jogo desliga a colisão: liga para o RemoteHold guardar e devolver quando o host largar
+                foreach (var c in op.GetComponents<Collider>()) { c.enabled = true; c.isTrigger = false; }
+                if (drag.isHolding1 == go) { drag.isHolding1 = null; if (drag.isHolding2 != null) drag.Holding2ToHands(); }
+                else if (drag.isHolding2 == go) { drag.isHolding2 = null; if (drag.isHolding3 != null) drag.Holding3To2(); }
+                else drag.isHolding3 = null;
+            }
+            heldLocal.Remove(op);
+            var store = !op.isPurchased && op.store != null ? op.store.GetComponent<StoreC>() : null;
+            if (store != null && store.unPaidCatalogue.Remove(go)) HarmonyLib.Traverse.Create(op).Field("isInUnpaidCatalogue").SetValue(false);
+            RemoteHold(op);
+            int id;
+            if (IdOf(op, out id)) CoopNet.Instance.SendReliable(Msg.ItemStateAsk, w => { w.Write(1); w.Write(id); });
+            Plugin.Log.LogInfo("Itens: o host pegou " + op.name + " junto comigo; ficou com ele.");
+        }
+
+        /// <summary>
+        /// O item estava na mão do outro jogador e ele não vai mais largá-lo (saiu da sala, ou soltou porque os dois pegaram
+        /// juntos): volta para o lugar dele (macaco, balde, bomba, ignição, porta-luvas, prateleira) ou vai para o chão.
+        /// </summary>
+        private void LeaveHere(ObjectPickupC op)
+        {
+            RemoteItem ri;
+            if (!remote.TryGetValue(op, out ri)) return;
+            var go = op.gameObject;
+            if (op.GetComponent<TyreIronC>() != null)
+            {
+                TyreSync.IronToJack(op);
+                if (!remote.ContainsKey(op)) return;
+            }
+            remote.Remove(op);
+            RestoreColliders(ri);
+            if (go.GetComponent<iTween>() != null) return; // o jogo já está levando (passaporte indo para o guarda, peça encaixando)
+
+            bool solid = false;
+            foreach (var c in op.GetComponents<Collider>()) solid |= c.enabled;
+            if (!solid) foreach (var c in op.GetComponents<Collider>()) c.enabled = true;
+            SetLayer(go, LayerMask.NameToLayer("Default"));
+            var rb = op.GetComponent<Rigidbody>();
+            if (rb != null) { rb.isKinematic = true; rb.detectCollisions = true; }
+
+            var pass = op.GetComponent<PassportLogicC>();
+            if (pass != null && pass.holdingPosition != null)
+            {
+                Attach(op, pass.holdingPosition);
+                go.layer = 8; // como o BorderLogicC ao devolver o passaporte
+                Plugin.Log.LogInfo("Itens: " + op.name + " voltou para o lugar dele.");
+                return;
+            }
+            var sponge = op.GetComponent<SpongeC>();
+            if (sponge != null && sponge.bucket != null && sponge.water != null)
+            {
+                sponge.ReturnToBucket();
+                Plugin.Log.LogInfo("Itens: " + op.name + " voltou para o balde.");
+                return;
+            }
+            var home = HomeHolder(op);
+            if (home != null && !home.isOccupied)
+            {
+                RemotePlace(op, home);
+                return;
+            }
+            if (op.returnObject != null)
+            {
+                Attach(op, op.returnObject.transform);
+                Plugin.Log.LogInfo("Itens: " + op.name + " voltou para o lugar dele.");
+                return;
+            }
+            if (!op.isPurchased && op.returnPosition != null)
+            {
+                Attach(op, op.returnPosition);
+                Plugin.Log.LogInfo("Itens: " + op.name + " (não pago) voltou para a prateleira.");
+                var store = op.store != null ? op.store.GetComponent<StoreC>() : null;
+                try { if (store != null) store.GateCheck(); } // o portão tinha fechado por causa dele
+                catch (Exception e) { Plugin.Log.LogWarning("Itens: portão da loja: " + e.Message); }
+                return;
+            }
+            PutOnGround(op);
+        }
+
+        private static void Attach(ObjectPickupC op, Transform place)
+        {
+            op.transform.parent = place;
+            op.transform.localPosition = Vector3.zero;
+            op.transform.localRotation = Quaternion.identity;
+        }
+
+        /// <summary>Encaixe de onde o item sempre sai: a pistola na bomba do posto e a chave do carro na ignição.</summary>
+        private static HoldingLogicC HomeHolder(ObjectPickupC op)
+        {
+            var pump = op.GetComponent<RefuelLogicC>();
+            if (pump != null) return pump.holderObj != null ? pump.holderObj.GetComponent<HoldingLogicC>() : null;
+            if (op.name != "CarKey" || op.dropOffPoints == null) return null;
+            foreach (var d in op.dropOffPoints)
+            {
+                var hl = d != null ? d.GetComponent<HoldingLogicC>() : null;
+                if (hl != null && (hl.isCarKey || hl.targetObjectStringName == "CarKey")) return hl;
+            }
+            return null;
+        }
+
+        /// <summary>No chão (ou no banco/porta-malas) logo abaixo de onde estava, parado: se alguém pegar, o jogo liga a física.</summary>
+        private static void PutOnGround(ObjectPickupC op)
+        {
+            var t = op.transform;
+            t.parent = null;
+            t.eulerAngles = op.throwRotAdjustment;
+            var hits = Physics.RaycastAll(t.position + Vector3.up * 0.3f, Vector3.down, 40f, ~0, QueryTriggerInteraction.Ignore);
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            var player = GameRefs.Player;
+            var car = Car;
+            foreach (var hit in hits)
+            {
+                var h = hit.transform;
+                // player.transform, não a raiz: sentado, a raiz do jogador é o carro
+                if (h.IsChildOf(t) || (player != null && h.IsChildOf(player.transform)) || hit.collider is CharacterController) continue;
+                if (h.GetComponentInParent<UncleLogicC>() != null || h.GetComponentInParent<ObjectPickupC>() != null) continue;
+                t.position = hit.point + Vector3.up * (BelowPivot(op) + 0.01f);
+                bool inCar = car != null && h.IsChildOf(car.root);
+                if (inCar) t.parent = car; // anda junto
+                Plugin.Log.LogInfo("Itens: " + op.name + " ficou " + (inCar ? "no carro" : "no chão") + " (o outro jogador não vai mais largar).");
+                return;
+            }
+            Plugin.Log.LogWarning("Itens: " + op.name + " sem chão embaixo; ficou onde estava.");
+        }
+
+        /// <summary>Quanto o item desce abaixo do ponto central dele.</summary>
+        private static float BelowPivot(ObjectPickupC op)
+        {
+            float low = float.MaxValue;
+            foreach (var r in op.GetComponentsInChildren<MeshRenderer>())
+                if (r.enabled) low = Mathf.Min(low, r.bounds.min.y);
+            return low == float.MaxValue ? 0f : Mathf.Clamp(op.transform.position.y - low, 0f, 1.5f);
         }
 
         // ================= o outro jogador =================

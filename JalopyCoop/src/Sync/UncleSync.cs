@@ -138,6 +138,7 @@ namespace JalopyCoop.Sync
                     ShowSuitcase();
                     wantSeat = false;
                     spawnChecked = false;
+                    GoneUncle.SendAway();
                 }
             };
         }
@@ -394,6 +395,7 @@ namespace JalopyCoop.Sync
             var uncle = GameRefs.Uncle;
             var logic = uncle != null ? uncle.GetComponent<UncleLogicC>() : null;
             if (logic == null) return;
+            GoneUncle.BringBack(logic); // save com a história do tio acabada: o corpo dele volta enquanto durar o co-op
             if (silenced != logic)
             {
                 RestoreHostUncle();
@@ -473,7 +475,7 @@ namespace JalopyCoop.Sync
             {
                 var relay = logic.suitcase != null ? logic.suitcase.GetComponent<SuitcaseRelayC>() : null;
                 var lk = relay != null && relay._lock != null ? relay._lock.GetComponent<OpenBriefcaseLogicC>() : null;
-                if (lk != null) lk.StartCoroutine("CloseBreifcase");
+                if (lk != null && lk.gameObject.activeInHierarchy) lk.StartCoroutine("CloseBreifcase"); // escondida no co-op: daria erro no log
             }
             catch { }
             if (logic.sleepParticle != null)

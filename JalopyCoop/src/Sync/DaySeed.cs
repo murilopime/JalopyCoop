@@ -28,7 +28,7 @@ namespace JalopyCoop.Sync
             SceneManager.sceneLoaded += (s, m) =>
             {
                 var n = CoopNet.Instance;
-                if (s.buildIndex != 0 || (n != null && n.Mode == CoopMode.Client)) return; // 0 = menu principal
+                if (s.buildIndex != 0 || (n != null && n.Mode == CoopMode.Client)) return; // 0 = tela inicial
                 Apply(Fresh(), "menu");
             };
         }

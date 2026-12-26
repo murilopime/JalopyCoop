@@ -61,6 +61,7 @@ namespace JalopyCoop.Diagnostics
             if (started) return;
             var net = CoopNet.Instance;
             if (net == null) return;
+            if (Scenario == Fixes && !FixPrep(net)) return;
             if (Scenario == "macaco" && net.Mode == CoopMode.Host) { JackPrepUpdate(); if (!joinPrepDone) return; }
             if (Scenario == "estrada" && net.Mode == CoopMode.Host) { JoinPrepUpdate(); if (!joinPrepDone) return; }
             if (!subscribed) { subscribed = true; net.OnReliable += m => { if (m == Msg.TestStart) startSignal = true; }; }
@@ -74,7 +75,7 @@ namespace JalopyCoop.Diagnostics
             {
                 // O host espera o tio estar no jogo e sentado, mais 5 s, e manda o "começa".
                 ready = ready && UncleSync.Instance != null && UncleSync.Instance.HasRemote
-                    && (Scenario == "aparencia" || Scenario == "clima" || Scenario == "cidade" || Scenario == "motel" || Scenario == "porta" || Scenario == "chuva" || Scenario == "transito" || Scenario == "estrada" || Scenario == "macaco" ? ItemSync.Instance != null && ItemSync.Instance.Ready : UncleSync.Instance.RemoteSeated);
+                    && (Scenario == "aparencia" || Scenario == "clima" || Scenario == "cidade" || Scenario == "motel" || Scenario == "porta" || Scenario == "chuva" || Scenario == "transito" || Scenario == "estrada" || Scenario == "macaco" || Scenario == Fixes ? ItemSync.Instance != null && ItemSync.Instance.Ready : UncleSync.Instance.RemoteSeated);
                 if (!ready) { readySince = -1f; return; }
                 if (readySince < 0f) { readySince = Time.realtimeSinceStartup; return; }
                 if (Time.realtimeSinceStartup - readySince < 5f) return;
@@ -89,6 +90,7 @@ namespace JalopyCoop.Diagnostics
             Line("Teste automático '" + Scenario + "' começou (" + side + ") " + DateTime.Now.ToString("HH:mm:ss"));
             if (Scenario == "estrada") StartCoroutine(JoinScript(net.Mode == CoopMode.Host));
             else if (Scenario == "macaco") StartCoroutine(JackScript(net.Mode == CoopMode.Host));
+            else if (Scenario == Fixes) StartCoroutine(net.Mode == CoopMode.Host ? HostFixesScript() : ClientFixesScript());
             else if (Scenario == "porta") StartCoroutine(net.Mode == CoopMode.Host ? HostDoorCashScript() : ClientDoorCashScript());
             else if (Scenario == "motel") StartCoroutine(net.Mode == CoopMode.Host ? HostMotelScript() : ClientMotelScript());
             else if (Scenario == "cidade") StartCoroutine(net.Mode == CoopMode.Host ? HostCityScript() : ClientCityScript());

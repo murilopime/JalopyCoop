@@ -28,23 +28,22 @@ The zip already includes [BepInEx 5](https://github.com/BepInEx/BepInEx), the mo
 
 ### Host (driver)
 1. Start the game and load your save (**Continue**).
-2. Press **F7** and click **Create room** (*Criar sala*).
+2. Press **F7** and click **Create room**.
 3. Wait for the uncle to connect.
 
 ### Uncle (passenger)
 1. Start the game and stay at the **main menu**. Do not click Continue.
-2. Press **F7**. The host's room appears under "Rooms on the network" (*Salas na rede*).
-3. Click **Connect** (*Conectar*). You join the host's world by yourself.
+2. Press **F7**. The host's room appears under "Rooms on the network".
+3. Click **Connect**. You join the host's world by yourself.
 
-> The in-game mod menu is currently in Portuguese only.
+> The mod uses the language you choose in Jalopy. All 19 languages of the game are included. Found a bad translation? The texts are in [`JalopyCoop/src/Lang`](JalopyCoop/src/Lang), one file per language.
 
 ### Playing over the internet
 
-The easiest way is [Radmin VPN](https://www.radmin-vpn.com/): both players join the same network and the room appears as usual.
+Use [Radmin VPN](https://www.radmin-vpn.com/): both players join the same network and the room appears as usual.
+If it does not appear, the uncle can type the host's Radmin IP into **Connect by IP**.
 
-Without a VPN:
-- The host opens port **7777** (TCP and UDP) on the router.
-- The uncle types the host's IP into **Connect by IP** (*Conectar por IP*).
+Do not open the mod's port on your router: the room has no password.
 
 ### Keys
 
@@ -60,6 +59,7 @@ Every in-game action uses Jalopy's normal interactions: doors, seats, levers and
 After the game runs once, the file `BepInEx/config/jalopycoop.cfg` is created. In it you can change:
 
 - `NomeDaSala`: the room name.
+- `Apelido`: the nickname the host sees when you join as the uncle. You can also change it in the F7 window.
 - `Porta`: the port, 7777 by default.
 - `MostrarLinhaCoop`: shows or hides the co-op status line.
 - Fine-tuning of the player models' positions.

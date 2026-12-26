@@ -33,6 +33,19 @@ namespace JalopyCoop.Sync
         private float inGameSince = -1f;
         private Coroutine prep;
 
+        /// <summary>
+        /// Segundos de jogo RODANDO. O mundo termina de carregar por rotinas do jogo, que não andam enquanto ele está travado:
+        /// num PC lento que congela 14 s carregando, pelo relógio normal o mundo já estaria pronto e o tio entrava com ele
+        /// pela metade (itens da garagem inicial, opções de rota erradas).
+        /// </summary>
+        internal static float Running { get; private set; }
+
+        private static IEnumerator Wait(float seconds)
+        {
+            float until = Running + seconds;
+            while (Running < until) yield return null;
+        }
+
         private void Awake() { Instance = this; }
 
         private void Start()
@@ -112,6 +125,9 @@ namespace JalopyCoop.Sync
         // Só na memória do host, até ele dormir ou sair do mundo. Só vale o que o tio manda depois de entrar por completo:
         // antes disso ele ainda está na cama do save, e sair nesse meio apagaria o lugar certo.
 
+        /// <summary>Host: o tio terminou de entrar (antes disso o jogo dele ainda pode travar carregando).</summary>
+        internal static bool UncleJoined { get { return uncleJoined; } }
+
         private static bool hasPlace;
         private static bool uncleJoined, placeSeated;
         private static Vector3 placeBody;
@@ -135,9 +151,10 @@ namespace JalopyCoop.Sync
 
         private void Update()
         {
+            Running += Mathf.Min(Time.unscaledDeltaTime, Time.maximumDeltaTime);
             var net = CoopNet.Instance;
             if (!GameRefs.InGame) { inGameSince = -1f; return; }
-            if (inGameSince < 0f) inGameSince = Time.realtimeSinceStartup;
+            if (inGameSince < 0f) inGameSince = Running;
             if (net == null || !net.Connected || net.Mode != CoopMode.Client || WorldReady) return;
             var rgw = RouteGeneratorC.Global;
             if (rgw != null && rgw.routeLevel > 0 && MainMenuC.Global != null && MainMenuC.Global.restrictPause) sawWake = true;
@@ -157,7 +174,7 @@ namespace JalopyCoop.Sync
         /// </summary>
         private bool Awakened()
         {
-            float t = Time.realtimeSinceStartup - inGameSince;
+            float t = Running - inGameSince;
             var rg = RouteGeneratorC.Global;
             if (rg == null || t < 4f) return false;
             if (rg.routeLevel == 0) return true;
@@ -181,7 +198,7 @@ namespace JalopyCoop.Sync
             if (hasRoute && !rg.routeGenerated)
             {
                 // em casa a câmera de acordar também leva alguns segundos
-                while (Time.realtimeSinceStartup - inGameSince < 11f) yield return null;
+                while (Running - inGameSince < 11f) yield return null;
                 var before = rg.firstSegmentTarget;
                 bool ok = false;
                 try
@@ -193,11 +210,11 @@ namespace JalopyCoop.Sync
                 catch (Exception e) { Plugin.Log.LogError("Entrada: rota: " + e); }
                 if (ok)
                 {
-                    float limit = Time.realtimeSinceStartup + 30f;
+                    float limit = Running + 30f;
                     // a cidade do fim da rota é a última coisa a nascer e troca este ponto
-                    while (rg != null && rg.firstSegmentTarget == before && Time.realtimeSinceStartup < limit) yield return null;
+                    while (rg != null && rg.firstSegmentTarget == before && Running < limit) yield return null;
                     if (rg != null && rg.firstSegmentTarget == before) Plugin.Log.LogWarning("Entrada: a cidade do fim da rota não nasceu em 30 s.");
-                    yield return new WaitForSecondsRealtime(6f); // lojas, motel, caixas e itens
+                    yield return StartCoroutine(Wait(6f)); // lojas, motel, caixas e itens
                 }
             }
             try { HomeStorageSync.BuildUpTo(shelves); }
@@ -208,12 +225,12 @@ namespace JalopyCoop.Sync
                 try { key |= MotelSync.ApplyJoin(m.pos, m.room, m.key); }
                 catch (Exception e) { Plugin.Log.LogError("Entrada: motel: " + e); }
             }
-            if (key) yield return new WaitForSecondsRealtime(1.5f); // a chave nasce depois de 0,2 s
+            if (key) yield return StartCoroutine(Wait(1.5f)); // a chave nasce depois de 0,2 s
             // em casa a câmera de acordar leva alguns segundos e mexe no jogador
             if (back && rg.routeLevel == 0)
             {
-                while (Time.realtimeSinceStartup - inGameSince < 11f && (MainMenuC.Global == null || !MainMenuC.Global.hasWokenUp)) yield return null;
-                yield return new WaitForSecondsRealtime(0.3f);
+                while (Running - inGameSince < 11f && (MainMenuC.Global == null || !MainMenuC.Global.hasWokenUp)) yield return null;
+                yield return StartCoroutine(Wait(0.3f));
             }
             prep = null;
             preparing = false;
@@ -324,7 +341,7 @@ namespace JalopyCoop.Sync
         {
             var net = CoopNet.Instance;
             var rg = RouteGeneratorC.Global;
-            if (!GameRefs.InGame || rg == null || inGameSince < 0f || Time.realtimeSinceStartup - inGameSince < 4f) return; // o tio pede de novo
+            if (!GameRefs.InGame || rg == null || inGameSince < 0f || Running - inGameSince < 4f) return; // o tio pede de novo
             if (DayBusy) { Plugin.Log.LogInfo("Entrada: o tio está entrando, mas o dia está passando; respondo depois."); return; }
             var snap = RouteSync.Snapshot;
             bool hasRoute = snap != null && snap.owner == rg && rg.routeGenerated;
@@ -565,7 +582,7 @@ namespace JalopyCoop.Sync
                 if (rg.routeLevel != hostLevel)
                 {
                     Plugin.Log.LogWarning("Entrada: o host mudou de país enquanto eu carregava (host " + hostLevel + ", meu " + rg.routeLevel + ").");
-                    HostLeaveSync.LeaveBecause("O host dormiu enquanto você entrava. Conecte de novo.");
+                    HostLeaveSync.LeaveBecause(JalopyCoop.UI.Phrase.Of("hostslept"));
                     return;
                 }
                 askAgain = false;

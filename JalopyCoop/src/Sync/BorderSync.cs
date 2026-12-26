@@ -118,8 +118,28 @@ namespace JalopyCoop.Sync
         {
             if (!IsHost || string.IsNullOrEmpty(text)) return;
             var pos = b.transform.position;
-            CoopNet.Instance.SendReliable(Msg.BorderSay, w => { NetIO.Put(w, pos); w.Write(text); });
+            var parts = GuardSpeech.Split(text, GuardPhrases());
+            if (parts.Count == 0) Plugin.Log.LogInfo("Fronteira: fala do guarda fora do padrão; o tio lê no meu idioma.");
+            CoopNet.Instance.SendReliable(Msg.BorderSay, w =>
+            {
+                NetIO.Put(w, pos); w.Write(text);
+                w.Write((byte)parts.Count);
+                foreach (var p in parts) { w.Write(p.isKey); w.Write(p.text); }
+            });
         }
+
+        /// <summary>As frases do guarda no idioma deste jogo (nome → texto).</summary>
+        private static List<KeyValuePair<string, string>> GuardPhrases()
+        {
+            var list = new List<KeyValuePair<string, string>>();
+            var sheets = Traverse.Create(typeof(Language)).Field("currentEntrySheets").GetValue<Dictionary<string, Dictionary<string, string>>>();
+            Dictionary<string, string> speech;
+            if (sheets == null || !sheets.TryGetValue("Speech", out speech)) return list;
+            foreach (var kv in speech) if (kv.Key.StartsWith("ba_gen_")) list.Add(kv);
+            return list;
+        }
+
+        private static string PhraseHere(string key) { return Language.Has(key, "Speech") ? Language.Get(key, "Speech") : null; }
 
         // ================= tio: espelha =================
 
@@ -320,7 +340,10 @@ namespace JalopyCoop.Sync
                     {
                         var pos = NetIO.GetVector3(r);
                         var text = r.ReadString();
+                        var parts = new List<GuardSpeech.Part>();
+                        for (int n = r.ReadByte(); n > 0; n--) parts.Add(new GuardSpeech.Part { isKey = r.ReadBoolean(), text = r.ReadString() });
                         if (!IsClient) return;
+                        text = GuardSpeech.Join(parts, PhraseHere) ?? text; // no idioma deste jogo
                         var b = BorderAt(pos);
                         if (b != null) ShowSay(b, text);
                         break;

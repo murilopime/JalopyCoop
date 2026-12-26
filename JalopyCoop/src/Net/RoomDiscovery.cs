@@ -147,7 +147,7 @@ namespace JalopyCoop.Net
                 {
                     var from = new IPEndPoint(IPAddress.Any, 0);
                     var data = listener.Receive(ref from);
-                    if (received++ < 3) Plugin.Log.LogInfo("Sala: anúncio recebido de " + from + " (" + data.Length + " bytes).");
+                    if (received++ < 3) Plugin.Log.LogInfo("Sala: anúncio recebido de " + Privacy.Hide(from.ToString()) + " (" + data.Length + " bytes).");
                     Parse(Encoding.UTF8.GetString(data), from);
                 }
             }
@@ -176,7 +176,7 @@ namespace JalopyCoop.Net
             if (p.Length < 5 || p[0] != Tag) return;
             int proto, port;
             if (!int.TryParse(p[1], out proto) || !int.TryParse(p[2], out port)) return;
-            string ip = from.Address.ToString(), id = p[3], name = p[4];
+            string ip = from.Address.ToString(), id = p[3], name = Privacy.CleanName(p[4], 40, "Sala");
             foreach (var r in Rooms)
             {
                 if (r.Id != id) continue;
@@ -186,7 +186,7 @@ namespace JalopyCoop.Net
                 return;
             }
             Rooms.Add(new Room { Id = id, Ip = ip, Port = port, Name = name, Protocol = proto, Seen = Time.realtimeSinceStartup });
-            Plugin.Log.LogInfo("Sala: achei \"" + name + "\" em " + ip + ":" + port + " (protocolo " + proto + ").");
+            Plugin.Log.LogInfo("Sala: achei \"" + name + "\" em " + Privacy.Hide(ip) + ":" + port + " (protocolo " + proto + ").");
         }
 
         private void CloseListener()
