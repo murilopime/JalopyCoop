@@ -240,6 +240,7 @@ namespace JalopyCoop.Sync
 
         private static bool SkipPressed()
         {
+            if (JalopyCoop.UI.CoopMenu.MouseOver) return false; // o clique é do menu F7
             var keys = MainMenuC.Global != null ? MainMenuC.Global.assignedInputStrings : null;
             if (Input.GetButtonDown("Fire1")) return true;
             return keys != null && keys.Length > 17 && (Input.GetKeyDown(keys[16]) || Input.GetKeyDown(keys[17]));

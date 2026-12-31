@@ -273,16 +273,13 @@ namespace JalopyCoop.Sync
             if (Time.realtimeSinceStartup - lieTime < 2.5f) return;
             bool click = Input.GetButtonDown("Fire1");
             try { click = click || Input.GetKeyDown(MainMenuC.Global.assignedInputStrings[16]) || Input.GetKeyDown(MainMenuC.Global.assignedInputStrings[17]); } catch { }
-            if (click) GetUp();
+            if (click && !JalopyCoop.UI.CoopMenu.MouseOver) GetUp(); // clique na folha do F7 não levanta
         }
 
         private void OnGUI()
         {
             if (!LocalLying || Sleeping) return;
-            var style = new GUIStyle(GUI.skin.label) { fontSize = 20, alignment = TextAnchor.MiddleCenter };
-            style.normal.textColor = Color.white;
-            string text = JalopyCoop.UI.Lang.T(RemoteLying ? "bothlying" : "waitlie");
-            GUI.Label(new Rect(0, Screen.height * 0.75f, Screen.width, 60), text, style);
+            JalopyCoop.UI.Theme.Notice(JalopyCoop.UI.Lang.T(RemoteLying ? "bothlying" : "waitlie"), 0.76f);
         }
 
         // ================= os dois deitados: dormir =================

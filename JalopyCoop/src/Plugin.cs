@@ -5,6 +5,7 @@ using BepInEx.Logging;
 using HarmonyLib;
 using JalopyCoop.Diagnostics;
 using JalopyCoop.Net;
+using JalopyCoop.Patches;
 using JalopyCoop.Sync;
 using JalopyCoop.UI;
 using UnityEngine;
@@ -16,7 +17,7 @@ namespace JalopyCoop
     {
         public const string Guid = "jalopycoop";
         public const string Name = "Jalopy Co-op";
-        public const string Version = "0.1.5";
+        public const string Version = "0.1.6";
 
         internal static ManualLogSource Log;
         /// <summary>
@@ -47,6 +48,7 @@ namespace JalopyCoop
             harmony.PatchAll(typeof(Plugin).Assembly);
             SeededRandom.Install(harmony); // 4d: mundo sorteado igual nos dois jogos
             DaySeed.Init(); // seed nova a cada dia
+            TypingBlock.Install(harmony); // escrever no chat não mexe no jogo
 
             var go = new GameObject("JalopyCoop");
             DontDestroyOnLoad(go);
@@ -82,6 +84,7 @@ namespace JalopyCoop
             go.AddComponent<HomeStorageSync>();
             go.AddComponent<ReturnHomeSync>();
             go.AddComponent<HostLeaveSync>();
+            go.AddComponent<ChatSync>().Key = Config.Bind("Teclas", "Conversa", KeyCode.T, "Tecla que abre a conversa com o outro jogador (None = desligada).");
             go.AddComponent<CoopMouseTick>(); // mouse vale 1x por quadro (câmera "teleportando")
             drive.UncleDriverOffsetConfig = Config.Bind("Visual", "AjusteTioMotorista", "0,0,0",
                 "Ajuste fino (x,y,z) do tio-NPC no volante na tela do host.");

@@ -10,6 +10,8 @@ namespace JalopyCoop.Sync
     /// MVP 4b: estado do carro e das peças.
     ///  - Números das peças (EngineComponentC): condição, combustível, carga da bateria, sujeira, água, mistura de óleo.
     ///  - Galão (PortableFuelC), garrafa d'água (WaterBottleLogicC) e óleo (OilBottleC): nível.
+    ///  - Kit de reparo (RepairKitC.spannerDamageLvl, gasta de 0 a 3) e lata de tinta (PaintCanC.ammo, acaba de 100 a 0):
+    ///    também como nível. Vale o de quem está com ele na mão. (A chave do suporte de ferramentas não gasta.)
     ///  - Vidros quebrados: o jogo não amassa o carro; batida forte baixa CarPerformanceC.carCondition e
     ///    CarLogicC.CarDamageUp mostra as rachaduras (damageTarget). O host manda carCondition; o tio aplica igual.
     ///
@@ -30,6 +32,7 @@ namespace JalopyCoop.Sync
         }
 
         private readonly Dictionary<int, Stats> known = new Dictionary<int, Stats>(); // último enviado/recebido por id
+        private readonly Dictionary<int, float> sentAt = new Dictionary<int, float>(); // tio: quando mandei uma ação minha
         private float timer;
         private float fullTimer;
         private float sentCarCondition = float.NaN;
@@ -40,7 +43,7 @@ namespace JalopyCoop.Sync
         {
             var net = CoopNet.Instance;
             net.OnReliableData += OnReliableData;
-            net.OnConnectionChanged += c => { known.Clear(); sentCarCondition = float.NaN; };
+            net.OnConnectionChanged += c => { known.Clear(); sentAt.Clear(); sentCarCondition = float.NaN; };
         }
 
         private void Update()
@@ -68,7 +71,9 @@ namespace JalopyCoop.Sync
             var can = op.GetComponent<PortableFuelC>();
             var bottle = op.GetComponent<WaterBottleLogicC>();
             var oil = op.GetComponent<OilBottleC>();
-            if (ec == null && can == null && bottle == null && oil == null) return false;
+            var kit = Kit(op);
+            var paint = op.GetComponent<PaintCanC>();
+            if (ec == null && can == null && bottle == null && oil == null && kit == null && paint == null) return false;
             if (ec != null)
             {
                 s.cond = ec.Condition; s.fuel = ec.currentFuelAmount; s.charge = ec.charge; s.dirt = ec.dirtAccumilation;
@@ -77,7 +82,37 @@ namespace JalopyCoop.Sync
             if (can != null) { s.level = can.fuelLevel; s.levelMix = can.fuelMix; }
             else if (bottle != null) s.level = bottle.waterLevel;
             else if (oil != null) s.level = oil.oilLevel;
+            else if (kit != null) s.level = KitLevel(kit);
+            else if (paint != null) s.level = PaintLevel(paint);
             return true;
+        }
+
+        /// <summary>O kit que gasta: 3 pontos de conserto. (Remendo de pneu some no 1º uso; a chave do suporte não gasta.)</summary>
+        private static RepairKitC Kit(ObjectPickupC op)
+        {
+            var kit = op.GetComponent<RepairKitC>();
+            return kit != null && !kit.isToolRack && !kit.isTyreRepairKit ? kit : null;
+        }
+
+        private static int KitLevel(RepairKitC kit) { return Mathf.RoundToInt(kit.spannerDamageLvl * 100f); }
+        private static int PaintLevel(PaintCanC paint) { return Mathf.RoundToInt(Mathf.Max(0f, paint.ammo) * 10f); }
+
+        /// <summary>
+        /// O meu número é mais novo que o que chegou? O host repete tudo a cada 5 s; se a repetição cruza com um conserto ou
+        /// abastecimento do tio, ela traz o valor de antes e desfazia o que ele acabou de fazer (o kit gastava à toa).
+        ///  - kit e lata: vale o de quem está com eles na mão, ou acabou de usar e ainda não mandou;
+        ///  - tio: o que ele fez e ainda não mandou, ou mandou agora há pouco (na próxima repetição o host já sabe).
+        /// </summary>
+        private bool MineIsNewer(ItemSync items, int id, ObjectPickupC op)
+        {
+            bool tool = Kit(op) != null || op.GetComponent<PaintCanC>() != null;
+            if (tool && items.HeldByMe(op)) return true;
+            bool client = CoopNet.Instance.Mode == CoopMode.Client;
+            float at;
+            if (client && sentAt.TryGetValue(id, out at) && Time.realtimeSinceStartup - at < 1.5f) return true;
+            Stats now, last;
+            if (!known.TryGetValue(id, out last) || !Read(op, out now)) return false;
+            return client ? ClientAction(now, last) : tool && now.level != last.level;
         }
 
         private static void Write(ObjectPickupC op, Stats s)
@@ -115,6 +150,16 @@ namespace JalopyCoop.Sync
                 oil.oilLevel = s.level;
                 try { oil.OilUpdate(); } catch { }
             }
+            var kit = Kit(op);
+            if (kit != null && KitLevel(kit) != s.level)
+            {
+                kit.spannerDamageLvl = s.level / 100f;
+                // a chave vai ficando gasta, como no RepairKitC.SpannerRot
+                if (kit.spannerDamage != null)
+                    iTween.FadeTo(kit.spannerDamage, iTween.Hash("alpha", kit.spannerDamageLvl / 3f, "time", 0.3f, "easetype", "easeoutquint"));
+            }
+            var paint = op.GetComponent<PaintCanC>();
+            if (paint != null && PaintLevel(paint) != s.level) paint.ammo = s.level / 10f;
         }
 
         private static bool HostChanged(Stats a, Stats b)
@@ -157,6 +202,7 @@ namespace JalopyCoop.Sync
                 bool send = host ? (fullSync || HostChanged(now, last)) : ClientAction(now, last);
                 if (!send) continue;
                 known[kv.Key] = now;
+                if (!host) sentAt[kv.Key] = Time.realtimeSinceStartup;
                 batch.Add(new KeyValuePair<int, Stats>(kv.Key, now));
             }
             if (batch.Count == 0) return;
@@ -221,12 +267,12 @@ namespace JalopyCoop.Sync
                         mix = r.ReadInt32(), water = r.ReadInt32(), level = r.ReadInt32(), levelMix = r.ReadInt32()
                     };
                     var op = items.Item(id);
-                    if (op == null) continue;
+                    if (op == null || MineIsNewer(items, id, op)) continue;
                     Stats before;
                     Read(op, out before);
                     Write(op, s);
                     known[id] = s;
-                    if (Mathf.Abs(before.cond - s.cond) > 0.25f)
+                    if (Mathf.Abs(before.cond - s.cond) > 0.25f && op.GetComponent<PaintCanC>() == null)
                     {
                         var ec = op.GetComponent<EngineComponentC>();
                         if (ec != null && ec.bolt != null) tyresChanged = true; else partsChanged = true;

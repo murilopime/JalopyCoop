@@ -86,7 +86,21 @@ namespace JalopyCoop.Sync
             puppet.transform.rotation = passengerSeat.rotation * Quaternion.Euler(0f, passengerYaw, 0f);
             if (!donor.Apply(PassengerClip, Time.time)) return false;
             donor.PlaceLikeDonor(puppet.transform, passengerSeat, passengerOffset);
+            Gesture(PoseDonor.SeatTalk);
             return true;
+        }
+
+        /// <summary>O host está falando no chat (ChatSync): o boneco gesticula como o tio nas conversas do jogo.</summary>
+        internal static bool Talking;
+        private float talkWeight, talkTime;
+
+        /// <summary>Por cima da pose parada, entrando e saindo aos poucos. No volante não: as mãos ficam nele.</summary>
+        private void Gesture(string clip)
+        {
+            talkWeight = Mathf.MoveTowards(talkWeight, Talking ? 1f : 0f, Time.deltaTime / 0.15f);
+            if (talkWeight <= 0f) { talkTime = 0f; return; }
+            talkTime += Time.deltaTime;
+            donor.Gesture(clip, talkTime, talkWeight);
         }
 
         // ---- a pé (MVP 3): animações do tio emprestadas ----
@@ -137,7 +151,11 @@ namespace JalopyCoop.Sync
                     walkPhase += dt * Mathf.Clamp(speed / WalkRefSpeed, 0.5f, 2f);
                     posed = donor.Apply(WalkClip, walkPhase);
                 }
-                else posed = donor.Apply(IdleClip, Time.time);
+                else
+                {
+                    posed = donor.Apply(IdleClip, Time.time);
+                    if (posed) Gesture(PoseDonor.StandTalk);
+                }
             }
 
             // Corpo embaixo dos olhos: o quadril (osso do topo) fica na vertical dos olhos.

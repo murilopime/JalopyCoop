@@ -69,7 +69,7 @@ namespace JalopyCoop.Net
         MotelReset = 56,   // teste (F4): resetar o motel mais perto nos dois
         SaveRequest = 57,  // tio -> host: me manda o save (no menu, antes de Continuar)
         SaveData = 58,     // host -> tio: o save do host (só os valores: SaveWire); o tio usa só na memória
-        Interact = 59,     // qualquer lado: torneira/registro (1), tampa (2) ou descarga (3): posição + estado
+        Interact = 59,     // qualquer lado: torneira, tampa, descarga, gaveta, cortina, luz... (InteractSync): tipo + posição + estado
         BorderState = 60,  // host -> tio: estado da fronteira (janela, pronto p/ passaporte/carteira, cancela, passaporte guardado)
         BorderSay = 61,    // host -> tio: fala do guarda da fronteira (texto do host + frases pelo nome, para cada um ler no seu idioma)
         BorderAct = 62,    // tio -> host: entreguei o passaporte (1) / a carteira (2) na janela
@@ -97,6 +97,7 @@ namespace JalopyCoop.Net
         ReadOpen = 84,      // qualquer lado: abri o mapa ou um papel (qual, e onde fica em relação à câmera)
         ReadClose = 85,     // qualquer lado: fechei
         Refuse = 86,        // host -> cliente: não entra, versão do mod diferente (mesmos campos do Welcome)
+        Chat = 87,          // qualquer lado: mensagem escrita pelo jogador (ChatText limpa dos dois lados)
         JoinState = 80      // host -> tio: portas, objetos, itens pagos, portões, balcões (o que mudou depois do save)
     }
 

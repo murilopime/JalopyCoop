@@ -451,11 +451,13 @@ namespace JalopyCoop.Sync
             // Sem animação de entrar (pedido do usuário: o host entra na hora, o tio também):
             // só o sinal de "porta aberta" para o Animator, a rotina do jogo e o Animator adiantado até o fim.
             var anim = logic.GetComponent<Animator>();
-            if (anim != null) anim.SetFloat("walkSpeed", 0f);
+            boarding = true; // falando no chat ele não entra: só a pose parada passa para a de entrar no carro
+            if (anim != null) { anim.SetFloat("walkSpeed", 0f); anim.SetBool("talking", false); }
             logic.CarDoorOpen();
             EnterCarNoDoor(logic, anim);
             yield return null;
             FastForward(anim);
+            boarding = false;
             if (logic != null) logic.CarDoorClosed(); // o que o jogo faz quando a porta fecha (sem mexer na porta)
             Plugin.Log.LogInfo("Tio-NPC sentou, animação: " + ClipNames(anim));
             yield return new WaitForSeconds(5f);
@@ -662,7 +664,7 @@ namespace JalopyCoop.Sync
             var anim = logic.GetComponent<Animator>();
             logic.transform.parent = null;
             // A transição "sair" do Animator precisa da porta aberta (no jogo a porta avisa o tio: doorOpened).
-            if (anim != null) { anim.SetBool("enterCar", false); anim.SetBool("doorOpened", true); anim.SetBool("exitCar", true); }
+            if (anim != null) { anim.SetBool("talking", false); anim.SetBool("enterCar", false); anim.SetBool("doorOpened", true); anim.SetBool("exitCar", true); }
             logic.isSat = false;
             yield return null;
             FastForward(anim);
@@ -671,6 +673,23 @@ namespace JalopyCoop.Sync
             logic.carDoorOpen = false;
             exiting = false;
             lastBoardTry = -100f;   // pode sentar de novo logo
+        }
+
+        private bool boarding;
+
+        /// <summary>
+        /// HOST: o jogador-tio está falando no chat: o corpo dele faz o gesto das conversas do jogo (em pé ou sentado). Andando
+        /// e deitado o jogo não tem gesto; no volante os braços são os do motorista (DriveSync) e só a cabeça mexe.
+        /// </summary>
+        internal void Talk(bool on)
+        {
+            var uncle = GameRefs.Uncle;
+            var logic = uncle != null ? uncle.GetComponent<UncleLogicC>() : null;
+            var anim = uncle != null ? uncle.GetComponent<Animator>() : null;
+            if (logic == null || anim == null || !anim.isActiveAndEnabled) return;
+            // Parado no lugar, há mais de 1 s: antes disso a altura dos pés ainda está sendo medida
+            bool settled = hasRemote && !boarding && !exiting && (remote.Seated ? logic.isSat : following && Time.time - followStart > 1f);
+            anim.SetBool("talking", on && settled);
         }
 
         private static string ClipNames(Animator anim)

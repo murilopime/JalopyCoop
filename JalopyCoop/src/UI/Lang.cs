@@ -101,6 +101,8 @@ namespace JalopyCoop.UI
 
         internal string In(string code) { return Lang.In(code, key, args); }
 
+        internal bool Is(string other) { return key == other; }
+
         /// <summary>No idioma de agora, para a tela.</summary>
         public override string ToString() { return In(Lang.Code); }
 

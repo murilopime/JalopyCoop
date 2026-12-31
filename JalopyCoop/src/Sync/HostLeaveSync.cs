@@ -135,9 +135,7 @@ namespace JalopyCoop.Sync
         private void OnGUI()
         {
             if (notice == null || Time.realtimeSinceStartup > noticeUntil) return;
-            var style = new GUIStyle(GUI.skin.label) { fontSize = 22, alignment = TextAnchor.MiddleCenter };
-            style.normal.textColor = Color.white;
-            GUI.Label(new Rect(0, Screen.height * 0.5f - 40, Screen.width, 80), notice.ToString(), style);
+            JalopyCoop.UI.Theme.Notice(notice.ToString(), 0.5f);
         }
     }
 

@@ -18,7 +18,7 @@ namespace JalopyCoop.UI
     public class DevTools : MonoBehaviour
     {
         private bool open;
-        private Rect window = new Rect(460, 60, 320, 420);
+        private Rect window = new Rect(460, 60, 360, 500);
         private string lastResult = "";
         private bool cursorWasVisible;
         private CursorLockMode cursorWasLock;
@@ -64,7 +64,7 @@ namespace JalopyCoop.UI
             if (!Allowed) return;
             if (!open)
             {
-                GUI.Label(new Rect(10, 26, 400, 22), "[F4 atalhos de teste]");
+                GUI.Label(new Rect(14, 56 * Mathf.Max(0.5f, Screen.height / 900f), 400, 22), "[F4 atalhos de teste]");
                 return;
             }
             window = GUI.Window(0x4A44, window, Draw, IsHostSide ? "Atalhos de teste (host)" : "Atalhos de teste (tio)");
@@ -89,9 +89,14 @@ namespace JalopyCoop.UI
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Ferro-velho")) Act(11);
             if (GUILayout.Button("Loja do Laika")) Act(12);
+            if (GUILayout.Button("Carro abandonado")) Act(18);
             GUILayout.EndHorizontal();
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Sortear outras rotas")) Act(13);
+            if (GUILayout.Button("Rota com ferro-velho")) Act(17);
+            GUILayout.EndHorizontal();
+            if (GUILayout.Button("Rota com carro abandonado")) Act(19); // linha própria: na de cima ficava cortado
+            GUILayout.BeginHorizontal();
             if (GUILayout.Button("Resetar motel")) Do(() => MotelSync.ResetMotelForTest(true));
             if (GUILayout.Button("Carro até a fronteira")) Act(16);
             GUILayout.EndHorizontal();
@@ -115,7 +120,7 @@ namespace JalopyCoop.UI
         /// <summary>Host faz na hora; o tio pede ao host (o carro, o relógio e o dinheiro são do host).</summary>
         private void Act(int id)
         {
-            if (id <= 5 || id == 11 || id == 12) { Do(() => TeleportMe(id)); return; } // cada um se teleporta sozinho
+            if (id <= 5 || id == 11 || id == 12 || id == 18) { Do(() => TeleportMe(id)); return; } // cada um se teleporta sozinho
             if (IsHostSide) { Do(() => Run(id)); return; }
             CoopNet.Instance.SendReliable(Msg.DevRequest, w => w.Write((byte)id));
             lastResult = "Pedido mandado ao host.";
@@ -144,6 +149,9 @@ namespace JalopyCoop.UI
                 case 11: return TeleportNear<ScrapYardC>("ferro-velho");
                 case 12: return TeleportLaika();
                 case 13: return RouteSync.Instance != null ? RouteSync.Instance.HostReroll() : "Sem RouteSync.";
+                case 18: return TeleportNear<AbandonCarC>("carro abandonado");
+                case 19: return RouteSync.Instance != null ? RouteSync.Instance.HostRerollAbandoned() : "Sem RouteSync.";
+                case 17: return RouteSync.Instance != null ? RouteSync.Instance.HostRerollScrapYard() : "Sem RouteSync.";
                 case 16: return TeleportTo(Target.Border); // carro + os dois, 40 m antes da cancela
                 case 6: return AddMoney(100f);
                 case 7: return AddMoney(1000f);

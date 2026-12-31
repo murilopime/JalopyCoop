@@ -116,12 +116,10 @@ namespace JalopyCoop.Sync
             {
                 if (!net.Connected) msg = Lang.T("connectinghost");
                 else if (!HaveHostSave) msg = Lang.T("waithost");
-                else if (EnterStarted) msg = Lang.T("entering");
+                else if (EnterStarted && Application.loadedLevel < CoopMenu.LoadingScene) msg = Lang.T("entering"); // depois o jogo já mostra "Loading"
             }
             if (msg == null) return;
-            var style = new GUIStyle(GUI.skin.label) { fontSize = 22, alignment = TextAnchor.MiddleCenter };
-            style.normal.textColor = Color.white;
-            GUI.Label(new Rect(0, Screen.height * 0.5f - 40, Screen.width, 80), msg, style);
+            Theme.Notice(msg, 0.5f);
         }
 
         // ================= host =================

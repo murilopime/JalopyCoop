@@ -278,6 +278,7 @@ namespace JalopyCoop.Sync
             var op = ItemSync.Instance.Item(id);
             if (op == null || shop.shoppingKart.Contains(op.gameObject)) return;
             ItemSync.Instance.ForgetRemote(op, 0f);
+            ItemSync.Instance.LeaveSlot(op); // estava na cesta: o balcão tira tudo de dentro dela de uma vez
             var store = shop.transform.parent != null ? shop.transform.parent.GetComponent<StoreC>() : null;
             if (!sell && store != null && store.unPaidCatalogue.Count > 0) store.unPaidCatalogue.Remove(op.gameObject);
             if (shop.shutterOpen) shop.CloseShutter();

@@ -37,6 +37,14 @@ namespace JalopyCoop.Patches
             return false;
         }
 
+        /// <summary>A voz da fala que não aparece. No chat, quem toca a voz é o UncleVoice.</summary>
+        [HarmonyPatch(typeof(UncleLogicC), "AudioSpeech")]
+        [HarmonyPrefix]
+        private static bool AudioSpeech()
+        {
+            return !Silencing;
+        }
+
         [HarmonyPatch(typeof(DirectorC), "BubbleOn")]
         [HarmonyPrefix]
         private static bool BubbleOn(Transform target)

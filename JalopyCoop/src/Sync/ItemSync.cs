@@ -490,7 +490,7 @@ namespace JalopyCoop.Sync
                     Send(Msg.ItemStore, op, w => { WriteCarPose(w, op.transform); w.Write(where); w.Write(slotPath); NetIO.Put(w, lp); NetIO.Put(w, lr); });
                     return;
                 }
-                if (!InHomeStorage(op) && Car != null)
+                if (InCar(op.transform))
                 {
                     Send(Msg.ItemStore, op, w => { WriteCarPose(w, op.transform); w.Write(StoreNone); w.Write(""); NetIO.Put(w, Vector3.zero); NetIO.Put(w, Quaternion.identity); });
                     return;
@@ -635,6 +635,9 @@ namespace JalopyCoop.Sync
         /// <summary>Todos os itens com id (cópia: pode iterar à vontade).</summary>
         public List<KeyValuePair<int, ObjectPickupC>> AllItems() { return new List<KeyValuePair<int, ObjectPickupC>>(items); }
 
+        /// <summary>Está na minha mão?</summary>
+        internal bool HeldByMe(ObjectPickupC op) { return op != null && InMyHand(op); }
+
         public bool HeldByOther(ObjectPickupC op) { return op != null && remote.ContainsKey(op); }
 
         /// <summary>Para de seguir a mão do outro jogador (o jogo assumiu o item: macaco, chave de roda).</summary>
@@ -743,16 +746,17 @@ namespace JalopyCoop.Sync
                         // ficar um dentro do outro: o outro jogo achava o espaço livre).
                         var lp = op.transform.localPosition; var lr = op.transform.localRotation;
                         Send(Msg.ItemStore, op, w => { WriteCarPose(w, op.transform); w.Write(where); w.Write(slotPath); NetIO.Put(w, lp); NetIO.Put(w, lr); });
-                        Plugin.Log.LogInfo("Itens: eu guardei " + op.name + " (" + op.inventoryPlacedAt.name + (where == StoreHome ? ", depósito de casa" : "") + ")");
+                        Plugin.Log.LogInfo("Itens: eu guardei " + op.name + " (" + op.inventoryPlacedAt.name + (where == StoreHome ? ", depósito de casa" : where == StoreItem ? ", " + ContainerOf(op.inventoryPlacedAt).name : "") + ")");
                         done.Add(op);
                         continue;
                     }
-                    if (InHomeStorage(op))
+                    if (!InCar(op.transform))
                     {
-                        // Prateleira do depósito em casa: não é o porta-malas, então vai solto no lugar (sem ficar preso ao carro).
+                        // Depósito de casa ou cesta que não deu para achar: não é o porta-malas, então vai solto no lugar
+                        // (sem ficar preso ao carro).
                         int hlayer = op.gameObject.layer;
                         Send(Msg.ItemFree, op, w => { WritePose(w, op.transform); w.Write(false); w.Write(hlayer); });
-                        Plugin.Log.LogInfo("Itens: eu guardei " + op.name + " no depósito de casa");
+                        Plugin.Log.LogInfo("Itens: eu guardei " + op.name + " fora do carro (" + op.inventoryPlacedAt.name + "); vai solto no lugar");
                         done.Add(op);
                         continue;
                     }
@@ -780,9 +784,25 @@ namespace JalopyCoop.Sync
             foreach (var op in done) released.Remove(op);
         }
 
-        private const byte StoreNone = 0, StoreCar = 1, StoreHome = 2;
+        private const byte StoreNone = 0, StoreCar = 1, StoreHome = 2, StoreItem = 3;
 
-        /// <summary>Espaço (InventoryRelayC) onde o item está guardado: no carro ou numa prateleira do depósito de casa.</summary>
+        /// <summary>Item que se carrega e tem espaços dentro (a cesta da loja): o dono deste espaço, ou null.</summary>
+        private static ObjectPickupC ContainerOf(Transform slot)
+        {
+            for (var t = slot; t != null; t = t.parent)
+            {
+                var box = t.GetComponent<ObjectPickupC>();
+                if (box != null) return box;
+            }
+            return null;
+        }
+
+        private static bool InCar(Transform t) { var car = Car; return car != null && t.IsChildOf(car); }
+
+        /// <summary>
+        /// Espaço (InventoryRelayC) onde o item está guardado: numa cesta (vale onde a cesta estiver: chão, mão, porta-malas),
+        /// no carro ou numa prateleira do depósito de casa.
+        /// </summary>
         private static bool SlotOf(ObjectPickupC op, out byte where, out string path)
         {
             where = StoreNone; path = "";
@@ -791,6 +811,13 @@ namespace JalopyCoop.Sync
             // roda: vale o lugar onde ela está (ao carregar o save o jogo marca todas como se fossem do 1º lugar)
             var slot = wheelNo > 0 ? op.transform.parent : op.inventoryPlacedAt;
             if (slot == null || op.transform.parent != slot || (wheelNo == 0 && slot.GetComponent<InventoryRelayC>() == null)) return false;
+            var box = ContainerOf(slot);
+            int boxId;
+            if (box != null && box != op && Instance != null && Instance.IdOf(box, out boxId))
+            {
+                where = StoreItem; path = boxId + ":" + PathFrom(box.transform, slot);
+                return true;
+            }
             if (InHomeStorage(op))
             {
                 var hs = HomeStorageClipboardC.Global;
@@ -860,6 +887,14 @@ namespace JalopyCoop.Sync
         private static Transform ResolveSlot(byte where, string path)
         {
             if (where == StoreCar) { var car = Car; return car != null ? FollowPath(car, path) : null; }
+            if (where == StoreItem)
+            {
+                int cut = path.IndexOf(':');
+                int boxId;
+                if (cut < 0 || Instance == null || !int.TryParse(path.Substring(0, cut), out boxId)) return null;
+                var box = Instance.GetItem(boxId);
+                return box != null ? FollowPath(box.transform, path.Substring(cut + 1)) : null;
+            }
             if (where == StoreHome)
             {
                 var hs = HomeStorageClipboardC.Global;
@@ -949,6 +984,31 @@ namespace JalopyCoop.Sync
                 catch (Exception e) { Plugin.Log.LogWarning("Itens: guardar aqui: " + e.Message); }
             }
             return true;
+        }
+
+        /// <summary>O outro jogador pôs no balcão o que estava na cesta (o jogo tira direto do espaço): desocupa aqui também.</summary>
+        internal void LeaveSlot(ObjectPickupC op)
+        {
+            if (op == null || op.inventoryPlacedAt == null) return;
+            ReleaseFromPlacement(op);
+            // a cesta está na mão dele, com a colisão de tudo desligada: a deste volta já, não quando ele largar a cesta
+            foreach (var ri in remote.Values)
+                for (int i = ri.disabled.Count - 1; i >= 0; i--)
+                {
+                    var c = ri.disabled[i];
+                    if (c == null || !c.transform.IsChildOf(op.transform)) continue;
+                    c.enabled = true;
+                    ri.disabled.RemoveAt(i);
+                }
+        }
+
+        /// <summary>O jogo mudou de lugar um item daqui que não estava na mão: avisa como se eu tivesse largado.</summary>
+        internal void MovedByGame(ObjectPickupC op)
+        {
+            if (!ready || op == null || remote.ContainsKey(op) || heldLocal.Contains(op)) return;
+            Send(Msg.ItemHold, op, w => w.Write(false));
+            released[op] = new Released();
+            Plugin.Log.LogInfo("Itens: " + op.name + " saiu da cesta e voltou para a prateleira (compra cancelada).");
         }
 
         private static bool InHomeStorage(ObjectPickupC op)
@@ -1364,7 +1424,12 @@ namespace JalopyCoop.Sync
             var slot = ResolveSlot(where, slotPath);
             if (slot != null && PlaceInSlot(op, slot, lp, lr))
             {
-                Plugin.Log.LogInfo("Itens: o outro jogador guardou " + op.name + " em " + slot.name + (where == StoreHome ? " (depósito de casa)" : " (porta-malas)"));
+                // ele já está carregando a cesta: o que entrou nela fica sem colisão junto com ela
+                RemoteItem box;
+                if (where == StoreItem && remote.TryGetValue(ContainerOf(slot), out box))
+                    foreach (var c in op.GetComponentsInChildren<Collider>(true))
+                        if (c.enabled) { c.enabled = false; box.disabled.Add(c); }
+                Plugin.Log.LogInfo("Itens: o outro jogador guardou " + op.name + " em " + slot.name + (where == StoreHome ? " (depósito de casa)" : where == StoreItem ? " (" + ContainerOf(slot).name + ")" : " (porta-malas)"));
                 return;
             }
             if (where != StoreNone) Plugin.Log.LogWarning("Itens: espaço " + slotPath + " não achado aqui; " + op.name + " fica só no lugar.");
@@ -1375,6 +1440,7 @@ namespace JalopyCoop.Sync
             op.transform.localRotation = rot;
             var rb = op.GetComponent<Rigidbody>();
             if (rb != null) rb.isKinematic = true;
+            if (where == StoreItem) { op.transform.parent = null; return; } // cesta não achada: no lugar, sem andar com o carro
             Plugin.Log.LogInfo("Itens: o outro jogador guardou " + op.name + " no porta-malas");
         }
 
@@ -1468,6 +1534,7 @@ namespace JalopyCoop.Sync
                         catch (Exception e) { Plugin.Log.LogWarning("Itens: tirar peça do motor: " + e.Message); }
                     }
                 }
+                if (op.isInGateLock) LeaveYardGate(op, hl);
                 if (hl != null)
                 {
                     hl.isOccupied = false;
@@ -1544,9 +1611,41 @@ namespace JalopyCoop.Sync
             }
         }
 
+        /// <summary>
+        /// Peça tirada do motor do portão do ferro-velho (ObjectPickupC.RemoveFromGateLock do jogo): o portão fica sem ela e o
+        /// lugar volta a brilhar e a aceitar outra. Sem isto o portão daqui ainda abria com a peça que o outro levou.
+        /// </summary>
+        private static void LeaveYardGate(ObjectPickupC op, HoldingLogicC hl)
+        {
+            op.isInGateLock = false;
+            var engine = hl != null ? hl.transform.parent : null;
+            var yard = engine != null && engine.parent != null ? engine.parent.GetComponent<ScrapYardC>() : null;
+            if (yard == null) return;
+            var go = op.gameObject;
+            if (yard.gateBattery == go) yard.gateBattery = null;
+            if (yard.gateEngine == go) yard.gateEngine = null;
+            if (yard.gateCarburettor == go) yard.gateCarburettor = null;
+            if (yard.gateGasTank == go) yard.gateGasTank = null;
+            // (as peças que já vêm no portão não têm targetObject) outra já está entrando no lugar: não acende
+            if (hl.targetObject == null || hl.targetObject == go) hl.GhostGlowStart();
+        }
+
         private static readonly string[] MultiSlots =
         {
             "2x2x1", "3x2x1", "2x1x2", "2x2x2", "2x2x3", "2x1x3", "3x2x3", "4x2x2", "4x2x3", "4x1x1", "4x2x1"
         };
+    }
+
+    /// <summary>Compra cancelada: o jogo tira da cesta o que não foi pago e devolve à prateleira (só no jogo de quem pegou).</summary>
+    [HarmonyLib.HarmonyPatch(typeof(ObjectPickupC), "ShopOutOfInventory")]
+    internal static class BasketReturnPatch
+    {
+        private static void Postfix(ObjectPickupC __instance)
+        {
+            var net = CoopNet.Instance;
+            if (net == null || !net.Connected || ItemSync.Instance == null) return;
+            try { ItemSync.Instance.MovedByGame(__instance); }
+            catch (Exception e) { Plugin.Log.LogError("ItemSync: " + e); }
+        }
     }
 }

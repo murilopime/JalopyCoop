@@ -23,7 +23,7 @@ namespace JalopyCoop.Net
     /// </summary>
     public class CoopNet : MonoBehaviour
     {
-        public const int ProtocolVersion = 53;
+        public const int ProtocolVersion = 54;
         private const float SendInterval = 0.05f;   // 20 pacotes por segundo
         private const float TimeoutSeconds = 20f;
         private const float LoadingTimeoutSeconds = 120f; // alguém está carregando o mundo: o jogo dele pode travar no fim
@@ -40,9 +40,15 @@ namespace JalopyCoop.Net
         private Phrase status = Phrase.Of("off");
         /// <summary>O que está acontecendo, no idioma do jogo (para a tela).</summary>
         public string Status { get { return status.ToString(); } }
+        /// <summary>O status é este texto (pelo nome dele em src/Lang)?</summary>
+        internal bool StatusIs(string key) { return status.Is(key); }
+        /// <summary>Host: sala aberta e ninguém entrou ainda.</summary>
+        internal bool WaitingUncle { get { return StatusIs("hosting") || StatusIs("hostingnoip"); } }
         public int PingMs { get; private set; }
         /// <summary>Tio: como o host me vê (escolhido no F7; vazio = só "tio"). Nunca o nome de usuário do Windows.</summary>
         public string Nick = "";
+        /// <summary>Host: o apelido do tio que está conectado (vazio = não escolheu).</summary>
+        internal string PeerNick { get; private set; }
 
         // Cada assinante roda separado (Call): um erro num sistema não derruba a conexão nem cala os outros.
         private Action<HostStateData>[] hostStateSubs = new Action<HostStateData>[0];
@@ -85,6 +91,7 @@ namespace JalopyCoop.Net
         {
             Instance = this;
             PingMs = -1;
+            PeerNick = "";
         }
 
         // ================= início / fim =================
@@ -99,7 +106,8 @@ namespace JalopyCoop.Net
                 listener.Start();
                 udp = MakeUdp(port);
                 Mode = CoopMode.Host;
-                status = Phrase.Of("hosting", port, LocalIps());
+                string radmin = RadminIp();
+                status = radmin != null ? Phrase.Of("hosting", port, radmin) : Phrase.Of("hostingnoip", port);
                 Plugin.Log.LogInfo(ForLog(status.Log));
             }
             catch (Exception e)
@@ -123,12 +131,12 @@ namespace JalopyCoop.Net
                 connectStarted = Time.realtimeSinceStartup;
                 remoteUdp = new IPEndPoint(remoteIp, port);
                 Mode = CoopMode.Client;
-                status = Phrase.Of("connecting", remoteIp + ":" + port);
+                status = Phrase.Of("connecting", Shown(remoteIp.ToString()) + ":" + port);
                 Plugin.Log.LogInfo(ForLog(status.Log));
             }
             catch (Exception e)
             {
-                Fail(Phrase.Of("connectfail", address + ":" + port, e.Message));
+                Fail(Phrase.Of("connectfail", Shown(address) + ":" + port, e.Message));
             }
         }
 
@@ -161,7 +169,7 @@ namespace JalopyCoop.Net
             if (Mode == CoopMode.Client) Fail(why);
         }
 
-        /// <summary>Texto para o log, sem IP: quem relata um bug publica esse arquivo. Na tela o IP continua aparecendo inteiro.</summary>
+        /// <summary>Texto para o log, sem IP: quem relata um bug publica esse arquivo. (Na tela só aparece o do Radmin: Shown.)</summary>
         private string ForLog(string text) { return Privacy.Hide(text, typedAddress); }
 
         /// <summary>Perdeu o outro lado. O host volta a esperar; o cliente desliga.</summary>
@@ -353,12 +361,12 @@ namespace JalopyCoop.Net
             {
                 if (Time.realtimeSinceStartup - connectStarted > ConnectTimeoutSeconds)
                 {
-                    Fail(Phrase.Of("noanswer", remoteIp + ":" + port));
+                    Fail(Phrase.Of("noanswer", Shown(remoteIp.ToString()) + ":" + port));
                 }
                 return;
             }
             try { tcp.EndConnect(connecting); }
-            catch (Exception e) { connecting = null; Fail(Phrase.Of("connectfail", remoteIp + ":" + port, e.Message)); return; }
+            catch (Exception e) { connecting = null; Fail(Phrase.Of("connectfail", Shown(remoteIp.ToString()) + ":" + port, e.Message)); return; }
             connecting = null;
             link = new FramedSocket(tcp.Client);
             lastHeard = Time.realtimeSinceStartup;
@@ -445,6 +453,7 @@ namespace JalopyCoop.Net
                         break;
                     }
                     Reply(Msg.Welcome);
+                    PeerNick = name;
                     SetConnected(name == "" ? Phrase.Of("uncleon") : Phrase.Of("uncleon_name", name));
                     break;
                 }
@@ -679,21 +688,26 @@ namespace JalopyCoop.Net
             Stop();
         }
 
-        public static string LocalIps()
+        /// <summary>Radmin VPN: 26.0.0.0/8. É o único IP que o mod mostra na tela (o da casa da pessoa não aparece).</summary>
+        internal static bool IsRadmin(string ip)
+        {
+            IPAddress a;
+            return IPAddress.TryParse(ip, out a) && a.AddressFamily == AddressFamily.InterNetwork && a.GetAddressBytes()[0] == 26;
+        }
+
+        /// <summary>Endereço para mostrar: o do Radmin inteiro, outro IP só o começo; nome digitado fica como está.</summary>
+        internal static string Shown(string address) { return IsRadmin(address) ? address : Privacy.Hide(address, null); }
+
+        /// <summary>O IP deste PC no Radmin, ou null se o Radmin não está ligado.</summary>
+        private static string RadminIp()
         {
             try
             {
-                var list = new List<string>();
                 foreach (var ip in Dns.GetHostAddresses(Dns.GetHostName()))
-                {
-                    if (ip.AddressFamily == AddressFamily.InterNetwork) list.Add(ip.ToString());
-                }
-                return list.Count > 0 ? string.Join(", ", list.ToArray()) : "?";
+                    if (IsRadmin(ip.ToString())) return ip.ToString();
             }
-            catch
-            {
-                return "?";
-            }
+            catch { }
+            return null;
         }
     }
 }

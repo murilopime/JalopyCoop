@@ -70,11 +70,88 @@ namespace JalopyCoop.Sync
             var rg = RouteGeneratorC.Global;
             if (rg == null) return "Sem gerador de rota.";
             if (routeStarted || rg.spawnedRouteSegments.Count > 1) return "Já tem rota criada nesta viagem; sorteie antes de escolher.";
+            Reroll();
+            return "Outras rotas sorteadas: " + StopOffs(rg) + ".";
+        }
+
+        /// <summary>HOST (F4): sorteia até uma das rotas ter ferro-velho (no jogo, 1 em 4 das que têm mais de 3 trechos).</summary>
+        internal string HostRerollScrapYard()
+        {
+            var rg = RouteGeneratorC.Global;
+            if (rg == null) return "Sem gerador de rota.";
+            if (routeStarted || rg.spawnedRouteSegments.Count > 1) return "Já tem rota criada nesta viagem; sorteie antes de escolher.";
+            for (int i = 0; i < 30; i++)
+            {
+                Reroll();
+                if (rg.route1StopOff == 1 || rg.route2StopOff == 1 || rg.route3StopOff == 1)
+                    return "Escolha no mapa a rota com ferro-velho: " + StopOffs(rg) + ".";
+            }
+            return "Nenhuma rota com ferro-velho em 30 sorteios; clique de novo.";
+        }
+
+        /// <summary>
+        /// HOST (F4): rota com carro abandonado. No jogo é 1 em 10 por trecho, e só nos trechos com lugar para ele (4 dos 11 da
+        /// Alemanha não têm nenhum). Aqui nasce sempre (a chance vai no plano da rota), e o texto diz qual rota escolher.
+        /// </summary>
+        internal string HostRerollAbandoned()
+        {
+            var rg = RouteGeneratorC.Global;
+            if (rg == null) return "Sem gerador de rota.";
+            if (routeStarted || rg.spawnedRouteSegments.Count > 1) return "Já tem rota criada nesta viagem; use antes de escolher.";
+            if (rg.abandonCarSpawnAmmo <= 0) return "Os carros abandonados deste dia já saíram; durma para ter outros.";
+            rg.abandonCarSpawnChance = 100;
+            for (int i = 0; i <= 30; i++)
+            {
+                if (i > 0) Reroll();
+                int a = AbandonedIn(rg, rg.route1Segments, rg.route1Distance), b = AbandonedIn(rg, rg.route2Segments, rg.route2Distance),
+                    c = AbandonedIn(rg, rg.route3Segments, rg.route3Distance);
+                if (a + b + c > 0) return "Carros abandonados: rota 1 = " + a + ", rota 2 = " + b + ", rota 3 = " + c + ". Escolha no mapa uma que tenha.";
+            }
+            return "Nenhuma rota com lugar para carro abandonado em 30 sorteios; clique de novo.";
+        }
+
+        /// <summary>Quantos nascem nessa rota com a chance em 100: um por trecho que tem lugar, até o limite do dia.</summary>
+        private static int AbandonedIn(RouteGeneratorC rg, GameObject[] segments, int distance)
+        {
+            int n = 0;
+            for (int i = 0; segments != null && i < segments.Length && i < distance; i++)
+            {
+                var road = segments[i] != null ? segments[i].GetComponent<SpawnContinueC>() : null;
+                if (road != null && road.abandonCarNodes.Count > 0) n++;
+            }
+            return Mathf.Min(n, rg.abandonCarSpawnAmmo);
+        }
+
+        /// <summary>Nova semente aqui e no tio (ele passa pelos mesmos sorteios, um por um).</summary>
+        private static void Reroll()
+        {
             uint salt = (uint)UnityEngine.Random.Range(1, int.MaxValue);
             ApplyReroll(salt);
             var net = CoopNet.Instance;
             if (net != null && net.Connected) net.SendReliable(Msg.WorldSeed, w => w.Write(salt));
-            return "Outras rotas sorteadas (semente " + salt.ToString("X8") + "). Olhe o mapa.";
+        }
+
+        private static string StopOffs(RouteGeneratorC rg)
+        {
+            Func<int, int, string> one = (distance, stop) => distance <= 3 ? "sem parada" : stop == 1 ? "FERRO-VELHO" : "posto";
+            return "rota 1 " + one(rg.route1Distance, rg.route1StopOff) + ", rota 2 " + one(rg.route2Distance, rg.route2StopOff)
+                + ", rota 3 " + one(rg.route3Distance, rg.route3StopOff);
+        }
+
+        /// <summary>
+        /// O jogo só troca o desenho da parada (posto/ferro-velho) ao ABRIR o mapa (MapLogicC.OpenBook); com ele já aberto, o
+        /// sorteio mudava a rota e o desenho ficava o antigo.
+        /// </summary>
+        private static void RefreshStopOffIcons(RouteGeneratorC rg, MapLogicC map)
+        {
+            var stops = new[] { rg.route1StopOff, rg.route2StopOff, rg.route3StopOff };
+            for (int i = 0; i < stops.Length && i < map.routeText1.Length; i++)
+            {
+                var relay = map.routeText1[i] != null ? map.routeText1[i].GetComponent<MapRelayC>() : null;
+                if (relay == null || relay.fuelIcon == null) continue;
+                relay.fuelIcon.SetActive(relay.distance > 3);
+                if (relay.distance > 3) relay.fuelIcon.GetComponent<Renderer>().material = map.stopOffIcons[stops[i]];
+            }
         }
 
         /// <summary>Como o jogo faz depois de dormir (BedLogicC): sorteia as rotas de novo e atualiza o mapa.</summary>
@@ -89,7 +166,7 @@ namespace JalopyCoop.Sync
                 if (m == null || !m.gameObject.scene.IsValid()) continue;
                 if (m.routeNumber >= 1 && m.routeNumber <= 4) { try { m.SetRouteToMap(); } catch { } }
             }
-            if (rg.mapObject != null) { var ml = rg.mapObject.GetComponent<MapLogicC>(); if (ml != null) { try { ml.NewLevelUpdate(); } catch { } } }
+            if (rg.mapObject != null) { var ml = rg.mapObject.GetComponent<MapLogicC>(); if (ml != null) { try { ml.NewLevelUpdate(); RefreshStopOffIcons(rg, ml); } catch (Exception e) { Plugin.Log.LogWarning("Rota: mapa: " + e.Message); } } }
             Plugin.Log.LogInfo("Rota: novas opções (semente " + salt.ToString("X8") + ") = " + OptionsFingerprint(rg));
         }
 

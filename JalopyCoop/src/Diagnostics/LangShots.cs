@@ -1,20 +1,19 @@
 using System.Collections;
 using System.IO;
 using System.Linq;
-using System.Text;
 using JalopyCoop.UI;
 using UnityEngine;
 
 namespace JalopyCoop.Diagnostics
 {
     /// <summary>
-    /// Conferência dos idiomas (-coop-langshots): um print da janela F7 e de todos os textos do mod em cada idioma, em
-    /// autotest/idiomas, e o jogo fecha. Fica parado na tela inicial: o save só é aberto no menu, então não é lido nem
-    /// gravado. Não troca o idioma do jogo (Lang.Forced é só do mod).
+    /// Conferência do visual nos 19 idiomas (-coop-langshots): dois prints por idioma em autotest/idiomas (a folha do tio com
+    /// uma sala de mentira + um aviso, e a folha do host + outro aviso), e o jogo fecha. Fica parado na tela inicial: o save
+    /// só é aberto no menu, então não é lido nem gravado. Não troca o idioma do jogo (Lang.Forced é só do mod).
     /// </summary>
     public class LangShots : MonoBehaviour
     {
-        private string all;
+        private string notice;
 
         private IEnumerator Start()
         {
@@ -27,26 +26,33 @@ namespace JalopyCoop.Diagnostics
             foreach (var code in codes)
             {
                 Lang.Forced = code;
-                var sb = new StringBuilder(code + "\n");
-                foreach (var kv in Lang.Table(code)) sb.Append(kv.Value.Replace("\n", " / ")).Append('\n');
-                all = sb.ToString();
-                yield return new WaitForSecondsRealtime(0.4f);
-                yield return new WaitForEndOfFrame();
-                var tex = new Texture2D(Screen.width, Screen.height, TextureFormat.RGB24, false);
-                tex.ReadPixels(new Rect(0, 0, Screen.width, Screen.height), 0, 0);
-                tex.Apply();
-                File.WriteAllBytes(Path.Combine(dir, code + ".png"), tex.EncodeToPNG());
-                Destroy(tex);
+                for (int page = 1; page <= 2; page++)
+                {
+                    CoopMenu.ForcePage = page == 1 ? CoopMenu.Page.Join : CoopMenu.Page.Create;
+                    notice = page == 1 ? "waitlie" : "alreadyin";
+                    yield return new WaitForSecondsRealtime(0.3f);
+                    yield return new WaitForEndOfFrame();
+                    var tex = new Texture2D(Screen.width, Screen.height, TextureFormat.RGB24, false);
+                    tex.ReadPixels(new Rect(0, 0, Screen.width, Screen.height), 0, 0);
+                    tex.Apply();
+                    File.WriteAllBytes(Path.Combine(dir, code + "_" + page + ".png"), tex.EncodeToPNG());
+                    Destroy(tex);
+                }
             }
-            Plugin.Log.LogInfo("Idiomas: " + codes.Length + " prints em autotest/idiomas.");
+            Plugin.Log.LogInfo("Idiomas: " + codes.Length * 2 + " prints em autotest/idiomas.");
             Application.Quit();
+        }
+
+        private void LateUpdate()
+        {
+            var rd = Net.RoomDiscovery.Instance; // ela esvazia a lista todo quadro com o F7 fechado
+            if (notice == null || rd == null || rd.Rooms.Count > 0) return;
+            rd.Rooms.Add(new Net.RoomDiscovery.Room { Id = "teste", Ip = "127.0.0.1", Port = 7777, Name = "Jalopy Co-op", Protocol = Net.CoopNet.ProtocolVersion, Seen = Time.realtimeSinceStartup });
         }
 
         private void OnGUI()
         {
-            if (all == null) return;
-            GUI.Box(new Rect(490, 30, Screen.width - 500, Screen.height - 40), "");
-            GUI.Label(new Rect(500, 34, Screen.width - 520, Screen.height - 48), all);
+            if (notice != null) Theme.Notice(Lang.T(notice), 0.6f);
         }
     }
 }

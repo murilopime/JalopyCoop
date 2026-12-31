@@ -12,6 +12,9 @@ namespace JalopyCoop.Sync
     /// </summary>
     public class PoseDonor
     {
+        internal const string StandTalk = "Stand_Talk";
+        internal const string SeatTalk = "Uncle_car_Stationary_Talk";
+
         private GameObject donor;
         private Transform donorRoot;
         private readonly Dictionary<string, AnimationClip> clips = new Dictionary<string, AnimationClip>();
@@ -35,6 +38,8 @@ namespace JalopyCoop.Sync
             foreach (var c in srcAnim.runtimeAnimatorController.animationClips)
             {
                 if (c != null && !clips.ContainsKey(c.name)) clips[c.name] = c;
+                // Várias animações do jogo se chamam "Default Take"; a de falar em pé é a única com 2,92 s
+                if (c != null && c.name == "Default Take" && Mathf.Abs(c.length - 2.92f) < 0.15f) clips[StandTalk] = c;
             }
 
             // Clonar dentro de um pai INATIVO: Awake/Start dos scripts do tio não rodam no clone.
@@ -115,13 +120,8 @@ namespace JalopyCoop.Sync
         /// </summary>
         public bool Apply(string clipName, float time)
         {
-            if (!Ready) return false;
-            AnimationClip clip;
-            if (!clips.TryGetValue(clipName, out clip)) return false;
+            if (!Sample(clipName, time)) return false;
             var root = donorRoot;
-            Vector3 p = root.position; Quaternion r = root.rotation;
-            clip.SampleAnimation(donor, clip.length > 0f ? Mathf.Repeat(time, clip.length) : 0f);
-            root.position = p; root.rotation = r; // ignora movimento da raiz do clip
 
             for (int i = 0; i < pairs.Count; i++)
             {
@@ -138,6 +138,37 @@ namespace JalopyCoop.Sync
             }
             return true;
         }
+
+        private bool Sample(string clipName, float time)
+        {
+            if (!Ready) return false;
+            AnimationClip clip;
+            if (!clips.TryGetValue(clipName, out clip)) return false;
+            var root = donorRoot;
+            Vector3 p = root.position; Quaternion r = root.rotation;
+            clip.SampleAnimation(donor, clip.length > 0f ? Mathf.Repeat(time, clip.length) : 0f);
+            root.position = p; root.rotation = r; // ignora movimento da raiz do clip
+            return true;
+        }
+
+        /// <summary>
+        /// Um gesto por cima da pose que o alvo já tem, só da cintura para cima (peito, braços, cabeça): quadril e pernas
+        /// decidem onde o corpo fica e não podem mudar no meio da conversa.
+        /// </summary>
+        /// <param name="weight">0 a 1: quanto do gesto aparece.</param>
+        public void Gesture(string clipName, float time, float weight)
+        {
+            if (!Sample(clipName, time)) return;
+            if (chest == null || !chest.IsChildOf(targetRootBound)) chest = GameRefs.FindDeep(targetRootBound, "UpperBack");
+            if (chest == null) return;
+            for (int i = 0; i < pairs.Count; i++)
+            {
+                var d = pairs[i].Key; var t = pairs[i].Value;
+                if (d == null || t == null || !t.IsChildOf(chest)) continue; // o próprio peito conta
+                t.localRotation = Quaternion.Slerp(t.localRotation, d.localRotation, weight);
+            }
+        }
+        private Transform chest;
 
         /// <summary>
         /// Move o alvo para que o osso do topo (quadril) fique onde o quadril do tio estaria se a raiz

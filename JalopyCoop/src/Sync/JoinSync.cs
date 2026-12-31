@@ -379,7 +379,7 @@ namespace JalopyCoop.Sync
 
         // ================= host: o resto do estado =================
 
-        private const byte KDial = 1, KLid = 2, KCurtain = 3, KOven = 4, KDrawer = 5, KBin = 6, KVisor = 7;
+        private const byte KDial = 1, KLid = 2, KCurtain = 3, KOven = 4, KDrawer = 5, KBin = 6, KVisor = 7, KLight = 8, KYardGate = 9, KBoot = 10, KHood = 11, KLighter = 12;
 
         private struct Thing { public byte kind; public Component c; public int state; }
 
@@ -393,6 +393,19 @@ namespace JalopyCoop.Sync
             foreach (var c in FindObjectsOfType<PushDrawC>()) l.Add(new Thing { kind = KDrawer, c = c, state = c.currentPos });
             foreach (var c in FindObjectsOfType<BreadBinDoorC>()) l.Add(new Thing { kind = KBin, c = c, state = c.currentPos });
             foreach (var c in FindObjectsOfType<MirrorLogicC>()) l.Add(new Thing { kind = KVisor, c = c, state = c.currentPos });
+            // luz de parede: o normal é acesa; só as apagadas interessam (a do carro vai pelo ControlSync)
+            foreach (var c in FindObjectsOfType<LightSwitchC>()) if (!c.isCarComponent && !InteractSync.Lit(c)) l.Add(new Thing { kind = KLight, c = c, state = 0 });
+            // carros abandonados: o normal é tudo fechado e a luz apagada
+            foreach (var car in FindObjectsOfType<AbandonCarC>())
+            {
+                var boot = car.GetComponentInChildren<DoorLogicC>();
+                if (boot != null) l.Add(new Thing { kind = KBoot, c = boot, state = boot.open ? 1 : 0 });
+                var hood = car.GetComponentInChildren<BonnetLogicC>();
+                if (hood != null) l.Add(new Thing { kind = KHood, c = hood, state = AbandonedCars.HoodState(hood) });
+                foreach (var c in car.GetComponentsInChildren<LightSwitchC>()) if (InteractSync.Lit(c)) l.Add(new Thing { kind = KLight, c = c, state = 1 });
+            }
+            foreach (var c in FindObjectsOfType<CigLighterC>()) l.Add(new Thing { kind = KLighter, c = c, state = c.heatStage });
+            foreach (var c in FindObjectsOfType<ScrapYardC>()) if (InteractSync.YardGateIsOpen(c)) l.Add(new Thing { kind = KYardGate, c = c, state = 1 });
             return l;
         }
 
@@ -431,7 +444,7 @@ namespace JalopyCoop.Sync
             uncleJoined = true; // já está no lugar: daqui em diante o host lembra onde ele está
             var net = CoopNet.Instance;
             var things = Things();
-            things.RemoveAll(t => t.state == 0 && t.kind != KCurtain); // o tio acabou de carregar: só o que saiu do normal
+            things.RemoveAll(t => t.state == 0 && t.kind != KCurtain && t.kind != KLight); // o tio acabou de carregar: só o que saiu do normal
             var doors = FindObjectsOfType<EnvironmentDoorsC>();
             var paid = ShopSync.Instance != null ? ShopSync.Instance.PurchasedIds() : new List<int>();
             var stores = FindObjectsOfType<StoreC>();
@@ -529,6 +542,41 @@ namespace JalopyCoop.Sync
                         if (c == null || c.currentPos == state) return false;
                         c.isLocked = false;
                         c.Trigger();
+                        return true;
+                    }
+                    case KLight:
+                    {
+                        var c = t.GetComponent<LightSwitchC>();
+                        if (c == null || InteractSync.Lit(c) == (state == 1)) return false;
+                        InteractSync.ApplyLight(c, state == 1, false);
+                        return true;
+                    }
+                    case KBoot:
+                    {
+                        var c = t.GetComponent<DoorLogicC>();
+                        if (c == null || c.open == (state == 1)) return false;
+                        AbandonedCars.ApplyBoot(c, state == 1);
+                        return true;
+                    }
+                    case KHood:
+                    {
+                        var c = t.GetComponent<BonnetLogicC>();
+                        if (c == null || AbandonedCars.HoodState(c) == state) return false;
+                        AbandonedCars.ApplyHood(c, state);
+                        return true;
+                    }
+                    case KLighter:
+                    {
+                        var c = t.GetComponent<CigLighterC>();
+                        if (c == null || c.heatStage != 0) return false;
+                        InteractSync.LighterHot(c);
+                        return true;
+                    }
+                    case KYardGate:
+                    {
+                        var c = t.GetComponent<ScrapYardC>();
+                        if (c == null || c.gateObj == null || InteractSync.YardGateIsOpen(c)) return false;
+                        InteractSync.PutYardGateOpen(c);
                         return true;
                     }
                     case KVisor:

@@ -33,7 +33,7 @@ The zip already includes [BepInEx 5](https://github.com/BepInEx/BepInEx), the mo
 
 ### Uncle (passenger)
 1. Start the game and stay at the **main menu**. Do not click Continue.
-2. Press **F7**. The host's room appears under "Rooms on the network".
+2. Press **F7**. The host's room appears under "Open rooms".
 3. Click **Connect**. You join the host's world by yourself.
 
 > The mod uses the language you choose in Jalopy. All 19 languages of the game are included. Found a bad translation? The texts are in [`JalopyCoop/src/Lang`](JalopyCoop/src/Lang), one file per language.
@@ -41,16 +41,23 @@ The zip already includes [BepInEx 5](https://github.com/BepInEx/BepInEx), the mo
 ### Playing over the internet
 
 Use [Radmin VPN](https://www.radmin-vpn.com/): both players join the same network and the room appears as usual.
-If it does not appear, the uncle can type the host's Radmin IP into **Connect by IP**.
+If it does not appear, the uncle can click **Type the IP** and enter the host's Radmin IP.
 
 Do not open the mod's port on your router: the room has no password.
+
+### Chat
+
+With both players in the world, press **T**, type and press **Enter** (**Esc** cancels). The message shows up for the other player in the game's own dialogue box, like when the uncle talks to you. When the uncle types, his character speaks and gestures.
+
+Messages are not saved anywhere.
 
 ### Keys
 
 | Key | What it does |
 |---|---|
-| F7 | Opens and closes the co-op window |
-| F3 | Hides or shows the co-op status line at the top of the screen |
+| F7 | Opens and closes the co-op menu |
+| F3 | Hides or shows the co-op label in the corner of the screen |
+| T | Chat with the other player |
 
 Every in-game action uses Jalopy's normal interactions: doors, seats, levers and clicks. The mod adds no keyboard shortcuts for these actions.
 
@@ -59,9 +66,10 @@ Every in-game action uses Jalopy's normal interactions: doors, seats, levers and
 After the game runs once, the file `BepInEx/config/jalopycoop.cfg` is created. In it you can change:
 
 - `NomeDaSala`: the room name.
-- `Apelido`: the nickname the host sees when you join as the uncle. You can also change it in the F7 window.
+- `Apelido`: the nickname the host sees when you join as the uncle. You can also change it in the F7 menu.
 - `Porta`: the port, 7777 by default.
-- `MostrarLinhaCoop`: shows or hides the co-op status line.
+- `Conversa`: the key that opens the chat. `T` by default; `None` turns it off.
+- `MostrarLinhaCoop`: shows or hides the co-op label in the corner.
 - Fine-tuning of the player models' positions.
 
 ## Known issues
@@ -92,7 +100,6 @@ How the mod works:
 
 ## Future Plans
 
-- Chat using the game's own dialogue system: messages show up like the uncle's lines in Jalopy
 - 3 to 4 players
 - Clothes and skins for the players
 
